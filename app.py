@@ -1,7 +1,7 @@
 import streamlit as st
 import pandas as pd
 import requests
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 import time
 import os
 
@@ -23,50 +23,43 @@ st.set_page_config(
 # ==============================================================================
 st.markdown("""
 <style>
-    /* Forzar paleta clara corporativa independiente del navegador */
-    :root {
-        color-scheme: light only;
-    }
+    :root { color-scheme: light only; }
     .stApp {
         background-color: #F4F6F9 !important;
         color: #1E293B !important;
     }
-    /* Ocultar menú hamburguesa de desarrollo y footer de Streamlit */
     #MainMenu {visibility: hidden;}
     footer {visibility: hidden;}
     header[data-testid="stHeader"] {
         background-color: rgba(244, 246, 249, 0.85) !important;
     }
 
-    /* Barra lateral corporativa */
+    /* Barra lateral */
     section[data-testid="stSidebar"] {
         background-color: #FFFFFF !important;
         border-right: 1px solid #E2E8F0 !important;
     }
-    section[data-testid="stSidebar"] * {
-        color: #1E293B !important;
-    }
+    section[data-testid="stSidebar"] * { color: #1E293B !important; }
 
     /* Banner superior institucional */
     .sergem-header {
         background: linear-gradient(135deg, #1E293B 0%, #0F172A 100%);
         border-bottom: 4px solid #D90429;
-        padding: 18px 24px;
+        padding: 16px 22px;
         border-radius: 12px;
         color: #FFFFFF !important;
-        margin-bottom: 20px;
+        margin-bottom: 16px;
         box-shadow: 0 4px 12px rgba(15, 23, 42, 0.10);
     }
     .sergem-header h1 {
         color: #FFFFFF !important;
-        font-size: 1.55rem !important;
+        font-size: 1.45rem !important;
         margin: 0 !important;
         font-weight: 700 !important;
-        letter-spacing: -0.3px;
     }
     .sergem-header p {
         color: #CBD5E1 !important;
-        font-size: 0.92rem !important;
+        font-size: 0.9rem !important;
         margin: 4px 0 0 0 !important;
     }
 
@@ -74,36 +67,88 @@ st.markdown("""
     .kpi-card {
         background-color: #FFFFFF;
         border-radius: 10px;
-        padding: 16px 18px;
+        padding: 14px 16px;
         border: 1px solid #E2E8F0;
         border-left: 5px solid #D90429;
-        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04);
-        margin-bottom: 10px;
+        box-shadow: 0 2px 5px rgba(0, 0, 0, 0.04);
+        margin-bottom: 8px;
     }
     .kpi-card.dark { border-left-color: #1E293B; }
     .kpi-card.amber { border-left-color: #F59E0B; }
     .kpi-card.emerald { border-left-color: #10B981; }
+    .kpi-card.blue { border-left-color: #2563EB; }
     .kpi-title {
-        font-size: 0.78rem;
+        font-size: 0.74rem;
         font-weight: 700;
         text-transform: uppercase;
         color: #64748B !important;
-        letter-spacing: 0.5px;
-        margin-bottom: 4px;
+        letter-spacing: 0.4px;
+        margin-bottom: 3px;
     }
     .kpi-value {
-        font-size: 1.85rem;
+        font-size: 1.65rem;
         font-weight: 800;
         color: #0F172A !important;
         line-height: 1.1;
     }
     .kpi-sub {
-        font-size: 0.78rem;
+        font-size: 0.74rem;
         color: #64748B !important;
-        margin-top: 4px;
+        margin-top: 3px;
     }
 
-    /* Pestañas modernas */
+    /* Pill de Vehículos */
+    .veh-bar {
+        background-color: #FFFFFF;
+        border: 1px solid #E2E8F0;
+        border-radius: 10px;
+        padding: 10px 16px;
+        margin-bottom: 14px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 14px;
+        align-items: center;
+        justify-content: space-between;
+        box-shadow: 0 1px 4px rgba(0,0,0,0.03);
+    }
+    .veh-item {
+        background: #F8FAFC;
+        border: 1px solid #E2E8F0;
+        border-radius: 8px;
+        padding: 6px 14px;
+        font-size: 0.86rem;
+        font-weight: 600;
+        color: #1E293B;
+    }
+    .veh-badge {
+        background: #D90429;
+        color: #FFFFFF !important;
+        padding: 2px 8px;
+        border-radius: 12px;
+        font-weight: 800;
+        margin-left: 6px;
+        font-size: 0.82rem;
+    }
+
+    /* Tarjeta de cola de trabajo GH */
+    .req-queue-card {
+        background-color: #FFFFFF;
+        border: 1px solid #CBD5E1;
+        border-left: 5px solid #94A3B8;
+        border-radius: 8px;
+        padding: 10px 12px;
+        margin-bottom: 6px;
+    }
+    .req-queue-card.selected {
+        background-color: #FFF1F2;
+        border-color: #D90429;
+        border-left: 6px solid #D90429;
+    }
+    .req-queue-card.urgente { border-left-color: #D90429; }
+    .req-queue-card.proxima { border-left-color: #F59E0B; }
+    .req-queue-card.atiempo { border-left-color: #10B981; }
+
+    /* Pestañas */
     .stTabs [data-baseweb="tab-list"] {
         gap: 6px;
         background-color: #E2E8F0;
@@ -116,7 +161,6 @@ st.markdown("""
         padding: 8px 16px;
         font-weight: 600;
         color: #334155 !important;
-        background-color: transparent;
     }
     .stTabs [aria-selected="true"] {
         background-color: #FFFFFF !important;
@@ -124,7 +168,7 @@ st.markdown("""
         box-shadow: 0 1px 4px rgba(0,0,0,0.08);
     }
 
-    /* Botones primarios corporativos */
+    /* Botones */
     button[kind="primary"], .stButton > button[data-testid="baseButton-primary"] {
         background-color: #D90429 !important;
         color: #FFFFFF !important;
@@ -136,22 +180,11 @@ st.markdown("""
         background-color: #B90322 !important;
     }
 
-    /* Caja de Login */
-    .login-box {
-        background-color: #FFFFFF;
-        padding: 28px;
-        border-radius: 14px;
-        border: 1px solid #E2E8F0;
-        box-shadow: 0 10px 25px rgba(0,0,0,0.06);
-        text-align: center;
-    }
-
-    /* Ajustes Responsivos para Móviles y Tablets */
     @media (max-width: 768px) {
-        .sergem-header { padding: 14px 16px; }
-        .sergem-header h1 { font-size: 1.2rem !important; }
-        .kpi-value { font-size: 1.45rem; }
-        .stTabs [data-baseweb="tab"] { padding: 6px 10px; font-size: 0.82rem; }
+        .sergem-header { padding: 12px 14px; }
+        .sergem-header h1 { font-size: 1.15rem !important; }
+        .kpi-value { font-size: 1.35rem; }
+        .stTabs [data-baseweb="tab"] { padding: 6px 10px; font-size: 0.8rem; }
     }
 </style>
 """, unsafe_allow_html=True)
@@ -233,7 +266,7 @@ MOTIVOS_MAESTRO = [
     "Apoyo Temporada / Alta Demanda"
 ]
 
-ANALISTAS_GH = ["Sin asignar", "Carolina", "María José"]
+ANALISTAS_GH = ["Gestión Humana (Compartida)", "Carolina Rengifo", "María José Marín Ramírez"]
 ESTADOS_REQ = ["Activa", "Contratación", "En pausa", "Cancelada", "Cerrada"]
 ESTADOS_CANDIDATO = [
     "En filtro / Entrevista GH",
@@ -316,36 +349,45 @@ def generar_nuevo_id(df, prefijo, col_id):
 def calcular_prioridad(row):
     estado = str(row.get("ESTADO", ""))
     if estado in ["Cerrada", "Cancelada"]:
-        return "⚪ Finalizada", 99, 999
+        return "⚪ Finalizada", 99, 999, "normal"
     if estado == "En pausa":
-        return "⏸️ En Pausa", 50, 999
+        return "⏸️ En Pausa", 50, 999, "normal"
 
     f_obj = pd.to_datetime(row.get("FECHA_OBJETIVO"), errors="coerce")
     if pd.isna(f_obj):
-        return "🔵 Sin fecha ingreso", 40, 999
+        return "🔵 Sin fecha ingreso", 40, 999, "normal"
 
     dias_restantes = (f_obj.date() - date.today()).days
     if dias_restantes < 0:
-        return f"🔴 VENCIDA ({abs(dias_restantes)}d)", 1, dias_restantes
+        return f"🔴 VENCIDA ({abs(dias_restantes)}d)", 1, dias_restantes, "urgente"
     elif dias_restantes == 0:
-        return "🔴 INGRESA HOY", 2, dias_restantes
+        return "🔴 INGRESA HOY", 2, dias_restantes, "urgente"
     elif dias_restantes <= 2:
-        return f"🟠 URGENTE ({dias_restantes}d)", 3, dias_restantes
+        return f"🟠 URGENTE ({dias_restantes}d)", 3, dias_restantes, "urgente"
     elif dias_restantes <= 5:
-        return f"🟡 PRÓXIMA ({dias_restantes}d)", 4, dias_restantes
+        return f"🟡 PRÓXIMA ({dias_restantes}d)", 4, dias_restantes, "proxima"
     else:
-        return f"🟢 A TIEMPO ({dias_restantes}d)", 5, dias_restantes
+        return f"🟢 A TIEMPO ({dias_restantes}d)", 5, dias_restantes, "atiempo"
+
+def clasificar_vehiculo_kpi(v):
+    vl = str(v).lower()
+    if "moto eléctrica" in vl or "moto electrica" in vl or "moto" == vl.strip() or ("moto" in vl and "carguero" not in vl):
+        return "Moto"
+    if "van" in vl or "carry" in vl:
+        return "Van / Carry"
+    if "motocarguero" in vl or "carguero" in vl:
+        return "Motocarguero"
+    return "Sin vehículo / Admin"
 
 # ==============================================================================
-# CARGA INICIAL Y PANTALLA DE LOGIN CORPORATIVO
+# CARGA INICIAL Y AUTENTICACIÓN
 # ==============================================================================
 try:
     df_req, df_cand, df_users = cargar_datos()
 except Exception as e:
-    st.error(f"No se pudo conectar con Google Sheets. Verifica APPS_SCRIPT_URL y el despliegue de Apps Script: {e}")
+    st.error(f"No se pudo conectar con Google Sheets. Verifica APPS_SCRIPT_URL: {e}")
     st.stop()
 
-# Filtrar usuarios activos desde Google Sheets
 usuarios_activos = {}
 if not df_users.empty and "USUARIO" in df_users.columns:
     df_u_act = df_users[df_users["ACTIVO"].astype(str).str.upper().isin(["SI", "SÍ", "TRUE", "1"])]
@@ -365,24 +407,24 @@ if not usuarios_activos:
 
 if "usuario_actual" not in st.session_state:
     st.session_state.usuario_actual = None
+if "req_seleccionado_gh" not in st.session_state:
+    st.session_state.req_seleccionado_gh = None
 
 # ==============================================================================
-# VISTA DE INICIO DE SESIÓN (CUANDO NO HA INGRESADO)
+# PANTALLA DE LOGIN CORPORATIVO
 # ==============================================================================
 if st.session_state.usuario_actual is None:
-    col_izq, col_centro, col_der = st.columns([1, 1.3, 1])
+    _, col_centro, _ = st.columns([1, 1.25, 1])
     with col_centro:
         st.write("")
         st.write("")
         if LOGO_PATH:
-            c_l1, c_l2, c_l3 = st.columns([1, 2, 1])
+            _, c_l2, _ = st.columns([1, 2, 1])
             with c_l2:
                 st.image(LOGO_PATH, use_container_width=True)
-        else:
-            st.markdown("<h2 style='text-align:center; color:#D90429;'>SERGEM Mensajería S.A.S.</h2>", unsafe_allow_html=True)
 
         st.markdown("""
-        <div style="text-align:center; margin-bottom: 18px;">
+        <div style="text-align:center; margin-bottom: 16px;">
             <h3 style="margin:0; color:#0F172A;">Portal de Requerimientos y Selección</h3>
             <p style="color:#64748B; font-size:0.9rem;">Gestión Humana · Operaciones · Contratación</p>
         </div>
@@ -394,7 +436,7 @@ if st.session_state.usuario_actual is None:
                 options=list(usuarios_activos.keys()),
                 format_func=lambda k: f"{usuarios_activos[k]['nombre']} — ({usuarios_activos[k]['rol']})"
             )
-            pin_input = st.text_input("PIN de acceso (4 dígitos)", type="password", max_chars=6)
+            pin_input = st.text_input("PIN de acceso", type="password", max_chars=6)
             submit_login = st.form_submit_button("Ingresar al Sistema", type="primary", use_container_width=True)
 
             if submit_login:
@@ -406,7 +448,7 @@ if st.session_state.usuario_actual is None:
         st.stop()
 
 # ==============================================================================
-# USUARIO AUTENTICADO: BARRA LATERAL Y CABECERA CORPORATIVA
+# BARRA LATERAL Y CABECERA INSTITUCIONAL
 # ==============================================================================
 user = st.session_state.usuario_actual
 rol = user["rol"]
@@ -414,14 +456,12 @@ rol = user["rol"]
 with st.sidebar:
     if LOGO_PATH:
         st.image(LOGO_PATH, use_container_width=True)
-    else:
-        st.markdown("### 🚚 SERGEM S.A.S.")
     st.divider()
     st.markdown(f"""
     <div style="background:#F8FAFC; padding:12px; border-radius:8px; border:1px solid #E2E8F0; margin-bottom:12px;">
-        <div style="font-size:0.75rem; color:#64748B; font-weight:700; text-transform:uppercase;">Sesión Activa</div>
-        <div style="font-size:1.05rem; font-weight:700; color:#0F172A; margin-top:2px;">{user['nombre']}</div>
-        <div style="display:inline-block; background:#FEE2E2; color:#D90429; font-size:0.78rem; font-weight:700; padding:2px 8px; border-radius:12px; margin-top:6px;">
+        <div style="font-size:0.72rem; color:#64748B; font-weight:700; text-transform:uppercase;">Sesión Activa</div>
+        <div style="font-size:1.02rem; font-weight:700; color:#0F172A; margin-top:2px;">{user['nombre']}</div>
+        <div style="display:inline-block; background:#FEE2E2; color:#D90429; font-size:0.76rem; font-weight:700; padding:2px 8px; border-radius:12px; margin-top:6px;">
             {user['rol']}
         </div>
     </div>
@@ -432,17 +472,17 @@ with st.sidebar:
         st.rerun()
     if st.button("🚪 Cerrar Sesión", use_container_width=True):
         st.session_state.usuario_actual = None
+        st.session_state.req_seleccionado_gh = None
         st.rerun()
 
     st.divider()
-    st.caption("🚦 **Guía de Prioridad (Fecha Ingreso):**")
+    st.caption("🚦 **Semáforo de Prioridad:**")
     st.caption("🔴 Vencida o ingresa hoy")
     st.caption("🟠 Urgente (1 a 2 días)")
     st.caption("🟡 Próxima (3 a 5 días)")
     st.caption("🟢 A tiempo (+5 días)")
 
-# Banner superior con Logo + Título
-col_h_logo, col_h_txt = st.columns([1.2, 4.8])
+col_h_logo, col_h_txt = st.columns([1.15, 4.85])
 with col_h_logo:
     if LOGO_PATH:
         st.image(LOGO_PATH, use_container_width=True)
@@ -450,12 +490,12 @@ with col_h_txt:
     st.markdown(f"""
     <div class="sergem-header">
         <h1>Control de Requerimientos y Captación de Personal</h1>
-        <p>Bienvenido(a), <b>{user['nombre']}</b> · Trazabilidad operativa en tiempo real</p>
+        <p>Bienvenido(a), <b>{user['nombre']}</b> · Bandeja unificada de Gestión Humana y Operaciones</p>
     </div>
     """, unsafe_allow_html=True)
 
 # ==============================================================================
-# PROCESAMIENTO DE DATOS, FECHAS Y PRIORIDADES
+# PROCESAMIENTO DE DATOS, FECHAS, PRIORIDADES Y VEHÍCULOS
 # ==============================================================================
 if not df_req.empty:
     if not df_cand.empty:
@@ -480,48 +520,69 @@ if not df_req.empty:
     df_req["PRIORIDAD"] = [p[0] for p in prioridades]
     df_req["ORDEN_PRIO"] = [p[1] for p in prioridades]
     df_req["DIAS_PARA_INGRESO"] = [p[2] for p in prioridades]
+    df_req["CLASE_PRIO"] = [p[3] for p in prioridades]
+    df_req["TIPO_VEH_KPI"] = df_req["VEHICULO"].apply(clasificar_vehiculo_kpi)
 
 # ==============================================================================
-# TARJETAS KPI SUPERIORES
+# INDICADORES SUPERIORES (KPIs GENERALES + DESGLOSE POR VEHÍCULO)
 # ==============================================================================
-k1, k2, k3, k4, k5 = st.columns(5)
+k1, k2, k3, k4 = st.columns(4)
 if not df_req.empty:
+    vigentes = df_req[df_req["ESTADO"].isin(["Activa", "Contratación"])]
     activas = df_req[df_req["ESTADO"] == "Activa"]
     en_cont = df_req[df_req["ESTADO"] == "Contratación"]
-    urgentes = df_req[(df_req["ESTADO"].isin(["Activa", "Contratación"])) & (df_req["ORDEN_PRIO"] <= 3)]
-    cupos_pend = df_req[df_req["ESTADO"].isin(["Activa", "Contratación"])]["PENDIENTES"].sum()
-    sin_asignar = len(activas[activas["ANALISTA_GH"] == "Sin asignar"])
+    urgentes = vigentes[vigentes["ORDEN_PRIO"] <= 3]
+    cupos_pend = int(vigentes["PENDIENTES"].sum())
+
+    # Desglose de cupos pendientes por vehículo
+    veh_counts = vigentes.groupby("TIPO_VEH_KPI")["PENDIENTES"].sum().to_dict()
+    pend_moto = int(veh_counts.get("Moto", 0))
+    pend_van = int(veh_counts.get("Van / Carry", 0))
+    pend_carguero = int(veh_counts.get("Motocarguero", 0))
+    pend_sin_veh = int(veh_counts.get("Sin vehículo / Admin", 0))
 else:
-    activas, en_cont, urgentes, cupos_pend, sin_asignar = [], [], [], 0, 0
+    activas, en_cont, urgentes, cupos_pend = [], [], [], 0
+    pend_moto = pend_van = pend_carguero = pend_sin_veh = 0
 
 with k1:
-    st.markdown(f"""<div class="kpi-card"><div class="kpi-title">Urgentes / Vencidas</div><div class="kpi-value">{len(urgentes)}</div><div class="kpi-sub">Prioridad inmediata GH</div></div>""", unsafe_allow_html=True)
+    st.markdown(f"""<div class="kpi-card"><div class="kpi-title">🚨 Urgentes / Vencidas</div><div class="kpi-value">{len(urgentes)}</div><div class="kpi-sub">Prioridad inmediata GH</div></div>""", unsafe_allow_html=True)
 with k2:
-    st.markdown(f"""<div class="kpi-card dark"><div class="kpi-title">Solicitudes Activas</div><div class="kpi-value">{len(activas)}</div><div class="kpi-sub">En reclutamiento</div></div>""", unsafe_allow_html=True)
+    st.markdown(f"""<div class="kpi-card dark"><div class="kpi-title">📋 Solicitudes Activas</div><div class="kpi-value">{len(activas)}</div><div class="kpi-sub">En etapa de reclutamiento</div></div>""", unsafe_allow_html=True)
 with k3:
-    st.markdown(f"""<div class="kpi-card amber"><div class="kpi-title">En Firma Contrato</div><div class="kpi-value">{len(en_cont)}</div><div class="kpi-sub">Bandeja Juan Camilo</div></div>""", unsafe_allow_html=True)
+    st.markdown(f"""<div class="kpi-card amber"><div class="kpi-title">✍️ En Contratación</div><div class="kpi-value">{len(en_cont)}</div><div class="kpi-sub">Para firma con Juan Camilo</div></div>""", unsafe_allow_html=True)
 with k4:
-    st.markdown(f"""<div class="kpi-card emerald"><div class="kpi-title">Cupos Pendientes</div><div class="kpi-value">{int(cupos_pend)}</div><div class="kpi-sub">Personas por ingresar</div></div>""", unsafe_allow_html=True)
-with k5:
-    st.markdown(f"""<div class="kpi-card dark"><div class="kpi-title">Sin Analista GH</div><div class="kpi-value">{sin_asignar}</div><div class="kpi-sub">Por asignar responsable</div></div>""", unsafe_allow_html=True)
+    st.markdown(f"""<div class="kpi-card emerald"><div class="kpi-title">👥 Total Cupos Pendientes</div><div class="kpi-value">{cupos_pend}</div><div class="kpi-sub">Personas por ingresar</div></div>""", unsafe_allow_html=True)
 
-st.write("")
+# Barra de indicadores por Tipo de Vehículo (Cupos pendientes activos)
+st.markdown(f"""
+<div class="veh-bar">
+    <div style="font-size:0.82rem; font-weight:700; color:#475569; text-transform:uppercase;">
+        🚚 Cupos Pendientes por Tipo de Vehículo:
+    </div>
+    <div style="display:flex; flex-wrap:wrap; gap:10px;">
+        <div class="veh-item">🏍️ Moto <span class="veh-badge">{pend_moto}</span></div>
+        <div class="veh-item">🚐 Van / Carry <span class="veh-badge">{pend_van}</span></div>
+        <div class="veh-item">🛺 Motocarguero <span class="veh-badge">{pend_carguero}</span></div>
+        <div class="veh-item">🚶 Sin vehículo / Shopper / Admin <span class="veh-badge">{pend_sin_veh}</span></div>
+    </div>
+</div>
+""", unsafe_allow_html=True)
 
 # ==============================================================================
 # PESTAÑAS PRINCIPALES
 # ==============================================================================
 tab1, tab2, tab3, tab4 = st.tabs([
-    "📊 Tablero y Priorización",
+    "📊 Tablero General",
     "➕ Nueva Solicitud",
-    "👩‍💼 Gestión Humana y Candidatos",
+    "👩‍💼 Gestión Humana (Bandeja Rápida)",
     "✍️ Contratación (Firma)"
 ])
 
 # ------------------------------------------------------------------------------
-# TAB 1: TABLERO GENERAL CON PRIORIZACIÓN POR FECHA DE SOLICITUD E INGRESO
+# TAB 1: TABLERO GENERAL CON FILTRO POR VEHÍCULO Y PRIORIDAD
 # ------------------------------------------------------------------------------
 with tab1:
-    st.subheader("Tablero de Control Ordenado por Prioridad de Ingreso")
+    st.subheader("Panorama General de Vacantes")
     
     if df_req.empty:
         st.info("Aún no hay requerimientos registrados. Crea el primero en la pestaña 'Nueva Solicitud'.")
@@ -532,23 +593,23 @@ with tab1:
             options=ESTADOS_REQ,
             default=["Activa", "Contratación", "En pausa"]
         )
-        filtro_jefe = col_f2.multiselect(
+        filtro_vehiculo = col_f2.multiselect(
+            "Tipo de Vehículo",
+            options=sorted(df_req["VEHICULO"].astype(str).unique())
+        )
+        filtro_jefe = col_f3.multiselect(
             "Jefe de Zona",
             options=sorted(df_req["SOLICITANTE"].astype(str).unique())
-        )
-        filtro_analista = col_f3.multiselect(
-            "Analista GH",
-            options=sorted(df_req["ANALISTA_GH"].astype(str).unique())
         )
         filtro_ciudad = col_f4.text_input("Buscar Ciudad o Cliente", placeholder="Ej: Cali, Éxito...")
 
         df_vista = df_req.copy()
         if filtro_estado:
             df_vista = df_vista[df_vista["ESTADO"].isin(filtro_estado)]
+        if filtro_vehiculo:
+            df_vista = df_vista[df_vista["VEHICULO"].isin(filtro_vehiculo)]
         if filtro_jefe:
             df_vista = df_vista[df_vista["SOLICITANTE"].isin(filtro_jefe)]
-        if filtro_analista:
-            df_vista = df_vista[df_vista["ANALISTA_GH"].isin(filtro_analista)]
         if filtro_ciudad:
             mask = (
                 df_vista["CIUDAD"].astype(str).str.contains(filtro_ciudad, case=False, na=False) |
@@ -556,12 +617,11 @@ with tab1:
             )
             df_vista = df_vista[mask]
 
-        # Ordenar por urgencia de ingreso y luego por fecha más antigua de solicitud
         df_vista = df_vista.sort_values(by=["ORDEN_PRIO", "DIAS_PARA_INGRESO", "FECHA_SOLICITUD"], ascending=[True, True, True])
 
         cols_mostrar = [
-            "PRIORIDAD", "ID_REQ", "FECHA_SOLICITUD", "FECHA_OBJETIVO", "DIAS_ABIERTA",
-            "ESTADO", "SOLICITANTE", "CIUDAD", "CLIENTE", "CARGO", "VEHICULO",
+            "PRIORIDAD", "ID_REQ", "FECHA_SOLICITUD", "FECHA_OBJETIVO", "ESTADO",
+            "SOLICITANTE", "CIUDAD", "CLIENTE", "CARGO", "VEHICULO",
             "CANTIDAD", "CONTRATADOS", "EN_FIRMA", "PENDIENTES", "ANALISTA_GH", "OBSERVACIONES"
         ]
         
@@ -573,8 +633,7 @@ with tab1:
                 "PRIORIDAD": st.column_config.TextColumn("Prioridad", width="medium"),
                 "ID_REQ": st.column_config.TextColumn("ID", width="small"),
                 "FECHA_SOLICITUD": st.column_config.TextColumn("F. Solicitud"),
-                "FECHA_OBJETIVO": st.column_config.TextColumn("F. Planeada Ingreso"),
-                "DIAS_ABIERTA": st.column_config.NumberColumn("Antigüedad", format="%d d"),
+                "FECHA_OBJETIVO": st.column_config.TextColumn("F. Ingreso"),
                 "CANTIDAD": st.column_config.NumberColumn("Solic."),
                 "CONTRATADOS": st.column_config.NumberColumn("Contr."),
                 "EN_FIRMA": st.column_config.NumberColumn("Firma"),
@@ -583,11 +642,11 @@ with tab1:
         )
 
 # ------------------------------------------------------------------------------
-# TAB 2: FORMULARIO DE NUEVA SOLICITUD
+# TAB 2: FORMULARIO ÁGIL DE NUEVA SOLICITUD (VA DIRECTO A BANDEJA GH)
 # ------------------------------------------------------------------------------
 with tab2:
     st.subheader("Radicar Nueva Solicitud de Personal")
-    st.caption("Indica claramente la fecha planeada de ingreso para que Gestión Humana priorice el reclutamiento.")
+    st.caption("La solicitud llegará automáticamente a la bandeja compartida de Gestión Humana (Carolina y María José).")
     
     col_z1, col_z2, col_z3 = st.columns(3)
     jefes_lista = list(ESTRUCTURA_ZONAS.keys())
@@ -613,7 +672,7 @@ with tab2:
         cantidad = c_d.number_input("Cantidad de personas *", min_value=1, max_value=50, value=1)
         contrato = c_e.selectbox("Tipo de Contrato *", CONTRATOS_MAESTRO)
         motivo = c_f.selectbox("Motivo de la Solicitud *", MOTIVOS_MAESTRO)
-        fecha_obj = c_g.date_input("📅 Fecha planeada de ingreso *", value=date.today())
+        fecha_obj = c_g.date_input("📅 Fecha planeada de ingreso *", value=date.today() + timedelta(days=2))
         
         c_h, c_i, c_j = st.columns(3)
         salario = c_h.number_input("Salario Base ($)", min_value=0, value=1423500, step=50000)
@@ -625,7 +684,7 @@ with tab2:
             placeholder="Ej: Horario de lunes a sábado 8am a 5pm, almacén Éxito Country, debe tener parrilla metálica..."
         )
         
-        enviado = st.form_submit_button("✅ Radicar Requerimiento", type="primary", use_container_width=True)
+        enviado = st.form_submit_button("✅ Enviar Solicitud a Gestión Humana", type="primary", use_container_width=True)
         
         if enviado:
             if not ciudad_final or not observaciones.strip():
@@ -639,196 +698,262 @@ with tab2:
                     fila = [
                         nuevo_id, hoy, fecha_obj.strftime("%Y-%m-%d"), solicitante, regional,
                         ciudad_final, cliente, cargo, vehiculo, int(cantidad), float(salario),
-                        float(rodamiento), float(aux_datos), contrato, motivo, "Sin asignar",
+                        float(rodamiento), float(aux_datos), contrato, motivo, "Gestión Humana (Compartida)",
                         "Activa", observaciones.strip(), ahora
                     ]
                     enviar_post_apps_script({"action": "add_requerimiento", "row": fila})
                     limpiar_cache()
-                    st.success(f"🎉 Requerimiento **{nuevo_id}** radicado exitosamente para **{ciudad_final}** (Ingreso planeado: {fecha_obj}).")
+                    st.success(f"🎉 Solicitud **{nuevo_id}** enviada a Gestión Humana para **{ciudad_final}** ({vehiculo} · Ingreso: {fecha_obj}).")
                     time.sleep(1.5)
                     st.rerun()
                 except Exception as e:
                     st.error(f"No se pudo guardar: {e}")
 
 # ------------------------------------------------------------------------------
-# TAB 3: GESTIÓN HUMANA (ASIGNACIÓN, FECHAS Y CANDIDATOS)
+# TAB 3: GESTIÓN HUMANA (PANEL MAESTRO-DETALLE ÁGIL SIN LISTAS LARGAS)
 # ------------------------------------------------------------------------------
 with tab3:
-    st.subheader("Gestión de Reclutamiento y Seguimiento de Candidatos")
-    
     if df_req.empty:
         st.info("No hay requerimientos registrados.")
     else:
-        opciones_req = df_req[df_req["ESTADO"] != "Cerrada"].sort_values(by=["ORDEN_PRIO", "DIAS_PARA_INGRESO"]).copy()
-        if opciones_req.empty:
-            opciones_req = df_req.copy()
-            
-        lista_ids = opciones_req["ID_REQ"].tolist()
-        req_sel_id = st.selectbox(
-            "Seleccione el Requerimiento a gestionar (ordenados por urgencia):",
-            options=lista_ids,
-            format_func=lambda x: (
-                f"{opciones_req.loc[opciones_req['ID_REQ']==x, 'PRIORIDAD'].values[0]} | "
-                f"{x} | {opciones_req.loc[opciones_req['ID_REQ']==x, 'CIUDAD'].values[0]} - "
-                f"{opciones_req.loc[opciones_req['ID_REQ']==x, 'CLIENTE'].values[0]} "
-                f"({opciones_req.loc[opciones_req['ID_REQ']==x, 'CONTRATADOS'].values[0]}/"
-                f"{opciones_req.loc[opciones_req['ID_REQ']==x, 'CANTIDAD'].values[0]} cubiertos) - "
-                f"Jefe: {opciones_req.loc[opciones_req['ID_REQ']==x, 'SOLICITANTE'].values[0]}"
-            )
-        )
-        
-        datos_actuales = df_req[df_req["ID_REQ"] == req_sel_id].iloc[0]
-        
-        with st.expander("📄 Detalle Completo de la Vacante y Fechas Clave", expanded=True):
-            d1, d2, d3, d4 = st.columns(4)
-            d1.markdown(f"**📅 Fecha Solicitud:** `{datos_actuales['FECHA_SOLICITUD']}`")
-            d2.markdown(f"**🎯 Planeado Ingreso:** `{datos_actuales['FECHA_OBJETIVO']}`")
-            d3.markdown(f"**🚦 Prioridad:** {datos_actuales['PRIORIDAD']}")
-            d4.markdown(f"**👤 Jefe Solicitante:** {datos_actuales['SOLICITANTE']}")
+        abiertas = df_req[df_req["ESTADO"].isin(["Activa", "Contratación", "En pausa"])].sort_values(
+            by=["ORDEN_PRIO", "DIAS_PARA_INGRESO", "FECHA_SOLICITUD"], ascending=[True, True, True]
+        ).copy()
 
-            d5, d6, d7, d8 = st.columns(4)
-            d5.markdown(f"**Cargo:** {datos_actuales['CARGO']}")
-            d6.markdown(f"**Vehículo:** {datos_actuales['VEHICULO']}")
-            d7.markdown(f"**Contrato:** {datos_actuales['CONTRATO']}")
-            d8.markdown(f"**Cupos:** {datos_actuales['CONTRATADOS']} / {datos_actuales['CANTIDAD']} (Pend: {datos_actuales['PENDIENTES']})")
+        if abiertas.empty:
+            st.success("🎉 No hay requerimientos abiertos pendientes por gestionar.")
+        else:
+            col_cola, col_detalle = st.columns([1.15, 1.85], gap="large")
 
-            d9, d10, d11, d12 = st.columns(4)
-            d9.markdown(f"**Salario:** ${datos_actuales['SALARIO']:,.0f}")
-            d10.markdown(f"**Rodamiento:** ${datos_actuales['RODAMIENTO']:,.0f}")
-            d11.markdown(f"**Motivo:** {datos_actuales['MOTIVO']}")
-            d12.markdown(f"**Analista GH:** {datos_actuales['ANALISTA_GH']}")
-            st.info(f"**Observaciones:** {datos_actuales['OBSERVACIONES']}")
-
-        col_izq, col_der = st.columns([1, 2])
-        
-        with col_izq:
-            st.markdown("#### 1. Control del Requerimiento")
-            with st.form("form_estado_req"):
-                idx_ana = ANALISTAS_GH.index(datos_actuales["ANALISTA_GH"]) if datos_actuales["ANALISTA_GH"] in ANALISTAS_GH else 0
-                nueva_analista = st.selectbox("Analista Responsable", ANALISTAS_GH, index=idx_ana)
-                
-                idx_est = ESTADOS_REQ.index(datos_actuales["ESTADO"]) if datos_actuales["ESTADO"] in ESTADOS_REQ else 0
-                nuevo_estado = st.selectbox("Estado del Requerimiento", ESTADOS_REQ, index=idx_est)
-                
-                f_obj_actual = pd.to_datetime(datos_actuales["FECHA_OBJETIVO"], errors="coerce")
-                f_obj_default = f_obj_actual.date() if not pd.isna(f_obj_actual) else date.today()
-                nueva_fecha_obj = st.date_input("Reprogramar Fecha Planeada Ingreso", value=f_obj_default)
-
-                nota_add = st.text_input("Agregar nota a observaciones")
-                
-                if st.form_submit_button("💾 Guardar Cambios", type="primary", use_container_width=True):
-                    try:
-                        obs_final = str(datos_actuales["OBSERVACIONES"])
-                        if nota_add.strip():
-                            obs_final += f" | [{date.today()}] {nota_add.strip()}"
-                        ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
-                        
-                        enviar_post_apps_script({
-                            "action": "update_requerimiento",
-                            "id_req": req_sel_id,
-                            "analista_gh": nueva_analista,
-                            "estado": nuevo_estado,
-                            "fecha_objetivo": nueva_fecha_obj.strftime("%Y-%m-%d"),
-                            "observaciones": obs_final,
-                            "ultima_actualizacion": ahora
-                        })
-                        limpiar_cache()
-                        st.success("Requerimiento actualizado.")
-                        time.sleep(1)
-                        st.rerun()
-                    except Exception as e:
-                        st.error(f"Error actualizando: {e}")
-
-        with col_der:
-            st.markdown("#### 2. Candidatos Postulados / Enviados")
-            
-            cands_req = df_cand[df_cand["ID_REQ"] == req_sel_id] if not df_cand.empty else pd.DataFrame(columns=COLS_CAND)
-            if not cands_req.empty:
-                st.dataframe(
-                    cands_req[["ID_CAND", "NOMBRE_CANDIDATO", "CEDULA", "TELEFONO", "PLACA_VEHICULO", "ESTADO_CANDIDATO", "FECHA_INGRESO", "NOTAS_SEGUIMIENTO"]],
-                    use_container_width=True,
-                    hide_index=True
+            # --- COLUMNA IZQUIERDA: COLA VISUAL DE TARJETAS ---
+            with col_cola:
+                st.markdown("#### 📥 Bandeja de Vacantes")
+                filtro_rapido = st.radio(
+                    "Filtro rápido:",
+                    options=["Todas Abiertas", "🔴 Solo Vencidas / Urgentes", "✍️ En Contratación"],
+                    horizontal=True,
+                    label_visibility="collapsed"
                 )
+                busq_cola = st.text_input("Buscar rápido", placeholder="🔍 Ciudad, cliente, ID o vehículo...", label_visibility="collapsed")
 
-                with st.expander("✏️ Actualizar Estado de un Candidato Existente"):
-                    with st.form("form_editar_cand"):
-                        ec1, ec2 = st.columns(2)
-                        cand_edit_id = ec1.selectbox(
-                            "Seleccione Candidato",
-                            options=cands_req["ID_CAND"].tolist(),
-                            format_func=lambda cid: f"{cid} - {cands_req.loc[cands_req['ID_CAND']==cid, 'NOMBRE_CANDIDATO'].values[0]}"
-                        )
-                        nuevo_est_cand = ec2.selectbox("Nuevo Estado", ESTADOS_CANDIDATO)
-                        ec3, ec4 = st.columns(2)
-                        nueva_f_ing = ec3.date_input("Fecha de Ingreso", value=date.today())
-                        nueva_nota_c = ec4.text_input("Nota de actualización")
+                cola_filtrada = abiertas.copy()
+                if filtro_rapido == "🔴 Solo Vencidas / Urgentes":
+                    cola_filtrada = cola_filtrada[cola_filtrada["ORDEN_PRIO"] <= 3]
+                elif filtro_rapido == "✍️ En Contratación":
+                    cola_filtrada = cola_filtrada[cola_filtrada["ESTADO"] == "Contratación"]
 
-                        if st.form_submit_button("Actualizar Candidato", use_container_width=True):
-                            try:
-                                pasar_cont = (nuevo_est_cand == "Aprobado - Pasa a Contratación (Juan Camilo)")
-                                enviar_post_apps_script({
-                                    "action": "update_candidato_estado",
-                                    "id_cand": cand_edit_id,
-                                    "id_req": req_sel_id,
-                                    "estado_candidato": nuevo_est_cand,
-                                    "fecha_ingreso": nueva_f_ing.strftime("%Y-%m-%d"),
-                                    "notas_seguimiento": nueva_nota_c,
-                                    "pasar_req_a_contratacion": pasar_cont
-                                })
-                                limpiar_cache()
-                                st.success("Estado del candidato actualizado.")
-                                time.sleep(1)
+                if busq_cola.strip():
+                    b = busq_cola.strip()
+                    cola_filtrada = cola_filtrada[
+                        cola_filtrada["ID_REQ"].astype(str).str.contains(b, case=False, na=False) |
+                        cola_filtrada["CIUDAD"].astype(str).str.contains(b, case=False, na=False) |
+                        cola_filtrada["CLIENTE"].astype(str).str.contains(b, case=False, na=False) |
+                        cola_filtrada["VEHICULO"].astype(str).str.contains(b, case=False, na=False) |
+                        cola_filtrada["SOLICITANTE"].astype(str).str.contains(b, case=False, na=False)
+                    ]
+
+                if cola_filtrada.empty:
+                    st.warning("No hay solicitudes con ese filtro.")
+                else:
+                    # Seleccionar por defecto la primera de la cola si no hay una válida
+                    ids_disp = cola_filtrada["ID_REQ"].tolist()
+                    if st.session_state.req_seleccionado_gh not in ids_disp:
+                        st.session_state.req_seleccionado_gh = ids_disp[0]
+
+                    with st.container(height=620):
+                        for _, r_item in cola_filtrada.iterrows():
+                            rid = r_item["ID_REQ"]
+                            es_sel = (rid == st.session_state.req_seleccionado_gh)
+                            clase_css = "selected" if es_sel else r_item["CLASE_PRIO"]
+                            
+                            st.markdown(f"""
+                            <div class="req-queue-card {clase_css}">
+                                <div style="display:flex; justify-content:space-between; font-size:0.78rem; font-weight:700;">
+                                    <span>{r_item['PRIORIDAD']}</span>
+                                    <span style="color:#475569;">{rid} · {r_item['ESTADO']}</span>
+                                </div>
+                                <div style="font-size:0.95rem; font-weight:800; color:#0F172A; margin-top:2px;">
+                                    {r_item['CIUDAD']} — {r_item['CLIENTE']}
+                                </div>
+                                <div style="font-size:0.8rem; color:#334155;">
+                                    🚚 {r_item['VEHICULO']} · <b>{r_item['CONTRATADOS']}/{r_item['CANTIDAD']}</b> cubiertos · Jefe: {r_item['SOLICITANTE']}
+                                </div>
+                                <div style="font-size:0.74rem; color:#64748B; margin-top:2px;">
+                                    📅 Sol: {r_item['FECHA_SOLICITUD']} | 🎯 Ingreso: <b>{r_item['FECHA_OBJETIVO']}</b>
+                                </div>
+                            </div>
+                            """, unsafe_allow_html=True)
+                            
+                            btn_label = "✅ Seleccionada" if es_sel else f"Gestionar {rid} ➡️"
+                            if st.button(btn_label, key=f"sel_{rid}", use_container_width=True, disabled=es_sel):
+                                st.session_state.req_seleccionado_gh = rid
                                 st.rerun()
-                            except Exception as e:
-                                st.error(f"Error: {e}")
-            else:
-                st.warning("Aún no hay candidatos registrados para este requerimiento.")
-                
-            with st.expander("➕ Agregar Nuevo Candidato a este Requerimiento", expanded=cands_req.empty):
-                with st.form("form_nuevo_cand", clear_on_submit=True):
-                    cc1, cc2, cc3 = st.columns(3)
-                    nom_cand = cc1.text_input("Nombre Completo *").strip().upper()
-                    ced_cand = cc2.text_input("Cédula *").strip()
-                    tel_cand = cc3.text_input("Teléfono / WhatsApp").strip()
+
+            # --- COLUMNA DERECHA: FICHA DE ACCIÓN INMEDIATA ---
+            with col_detalle:
+                req_sel_id = st.session_state.req_seleccionado_gh
+                if req_sel_id and req_sel_id in df_req["ID_REQ"].values:
+                    datos_actuales = df_req[df_req["ID_REQ"] == req_sel_id].iloc[0]
+
+                    st.markdown(f"""
+                    <div style="background:#FFFFFF; padding:16px; border-radius:10px; border:1px solid #CBD5E1; margin-bottom:12px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center;">
+                            <h3 style="margin:0; color:#0F172A;">{datos_actuales['ID_REQ']} · {datos_actuales['CIUDAD']} ({datos_actuales['CLIENTE']})</h3>
+                            <span style="background:#FEE2E2; color:#D90429; padding:4px 10px; border-radius:14px; font-weight:700; font-size:0.82rem;">
+                                {datos_actuales['PRIORIDAD']}
+                            </span>
+                        </div>
+                        <p style="margin:6px 0 10px 0; color:#475569; font-size:0.88rem;">
+                            <b>Cargo:</b> {datos_actuales['CARGO']} &nbsp;|&nbsp; <b>Vehículo:</b> {datos_actuales['VEHICULO']} &nbsp;|&nbsp; <b>Contrato:</b> {datos_actuales['CONTRATO']}
+                        </p>
+                        <div style="display:grid; grid-template-columns: repeat(4, 1fr); gap:8px; background:#F8FAFC; padding:10px; border-radius:8px; font-size:0.82rem;">
+                            <div><span style="color:#64748B;">Solicitada:</span><br><b>{datos_actuales['FECHA_SOLICITUD']}</b></div>
+                            <div><span style="color:#64748B;">Ingreso Plan:</span><br><b>{datos_actuales['FECHA_OBJETIVO']}</b></div>
+                            <div><span style="color:#64748B;">Salario / Rod:</span><br><b>${datos_actuales['SALARIO']:,.0f} / ${datos_actuales['RODAMIENTO']:,.0f}</b></div>
+                            <div><span style="color:#64748B;">Avance Cupos:</span><br><b>{datos_actuales['CONTRATADOS']} de {datos_actuales['CANTIDAD']} (Pend: {datos_actuales['PENDIENTES']})</b></div>
+                        </div>
+                        <div style="margin-top:10px; font-size:0.85rem; color:#1E293B; background:#FFFBEB; padding:8px 12px; border-left:3px solid #F59E0B; border-radius:4px;">
+                            <b>📝 Requisito ({datos_actuales['SOLICITANTE']}):</b> {datos_actuales['OBSERVACIONES']}
+                        </div>
+                    </div>
+                    """, unsafe_allow_html=True)
+
+                    # Acciones rápidas sobre el estado de la vacante
+                    with st.expander("⚙️ Cambiar Estado, Reprogramar Fecha o Agregar Nota"):
+                        with st.form("form_estado_req"):
+                            f_c1, f_c2, f_c3 = st.columns(3)
+                            idx_est = ESTADOS_REQ.index(datos_actuales["ESTADO"]) if datos_actuales["ESTADO"] in ESTADOS_REQ else 0
+                            nuevo_estado = f_c1.selectbox("Estado Vacante", ESTADOS_REQ, index=idx_est)
+                            
+                            f_obj_actual = pd.to_datetime(datos_actuales["FECHA_OBJETIVO"], errors="coerce")
+                            f_obj_default = f_obj_actual.date() if not pd.isna(f_obj_actual) else date.today()
+                            nueva_fecha_obj = f_c2.date_input("Nueva Fecha Ingreso", value=f_obj_default)
+                            
+                            # Toma automáticamente el nombre de quien gestiona si es de GH
+                            analista_auto = user["nombre"] if rol == "Gestión Humana" else datos_actuales["ANALISTA_GH"]
+                            f_c3.text_input("Gestionado por", value=analista_auto, disabled=True)
+                            
+                            nota_add = st.text_input("Nota de seguimiento (opcional)")
+                            
+                            if st.form_submit_button("💾 Guardar Cambios de Vacante", type="primary", use_container_width=True):
+                                try:
+                                    obs_final = str(datos_actuales["OBSERVACIONES"])
+                                    if nota_add.strip():
+                                        obs_final += f" | [{date.today()} - {user['nombre']}] {nota_add.strip()}"
+                                    ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
+                                    
+                                    enviar_post_apps_script({
+                                        "action": "update_requerimiento",
+                                        "id_req": req_sel_id,
+                                        "analista_gh": analista_auto,
+                                        "estado": nuevo_estado,
+                                        "fecha_objetivo": nueva_fecha_obj.strftime("%Y-%m-%d"),
+                                        "observaciones": obs_final,
+                                        "ultima_actualizacion": ahora
+                                    })
+                                    limpiar_cache()
+                                    st.success("Vacante actualizada.")
+                                    time.sleep(1)
+                                    st.rerun()
+                                except Exception as e:
+                                    st.error(f"Error: {e}")
+
+                    # Sección de Candidatos de esta vacante
+                    st.markdown("#### 👥 Candidatos en Proceso para esta Vacante")
+                    cands_req = df_cand[df_cand["ID_REQ"] == req_sel_id] if not df_cand.empty else pd.DataFrame(columns=COLS_CAND)
                     
-                    cc4, cc5, cc6 = st.columns(3)
-                    placa_cand = cc4.text_input("Placa Vehículo").strip().upper()
-                    est_cand = cc5.selectbox("Estado del Candidato", ESTADOS_CANDIDATO)
-                    fec_ing = cc6.date_input("Fecha estimada ingreso", value=date.today())
-                    notas_c = st.text_input("Notas (Ej: Enviado a jefe de zona, pendiente exámenes)")
-                    
-                    if st.form_submit_button("Registrar Candidato", type="primary", use_container_width=True):
-                        if not nom_cand:
-                            st.error("El nombre del candidato es obligatorio.")
-                        else:
-                            try:
-                                id_c = generar_nuevo_id(df_cand, "CAN", "ID_CAND")
-                                analista_reg = user["nombre"] if rol == "Gestión Humana" else datos_actuales["ANALISTA_GH"]
-                                pasar_cont = (est_cand == "Aprobado - Pasa a Contratación (Juan Camilo)" and datos_actuales["ESTADO"] == "Activa")
+                    if not cands_req.empty:
+                        for _, c_row in cands_req.iterrows():
+                            cid = c_row["ID_CAND"]
+                            with st.container(border=True):
+                                ca, cb, cc = st.columns([2.2, 1.3, 1.5])
+                                ca.markdown(f"**{c_row['NOMBRE_CANDIDATO']}** (`{cid}`)\n\nCC: {c_row['CEDULA'] or 'N/R'} · Tel: {c_row['TELEFONO'] or 'N/R'} · Placa: {c_row['PLACA_VEHICULO'] or 'N/A'}")
+                                cb.markdown(f"**Estado:**\n\n`{c_row['ESTADO_CANDIDATO']}`")
                                 
-                                enviar_post_apps_script({
-                                    "action": "add_candidato",
-                                    "id_req": req_sel_id,
-                                    "pasar_req_a_contratacion": pasar_cont,
-                                    "row": [
-                                        id_c, req_sel_id, date.today().strftime("%Y-%m-%d"),
-                                        nom_cand, ced_cand, tel_cand, placa_cand,
-                                        est_cand, fec_ing.strftime("%Y-%m-%d"), analista_reg, notas_c
-                                    ]
-                                })
-                                limpiar_cache()
-                                st.success(f"Candidato {nom_cand} registrado.")
-                                time.sleep(1)
-                                st.rerun()
-                            except Exception as e:
-                                st.error(f"Error registrando candidato: {e}")
+                                # Botones de 1 clic para mover rápido al candidato
+                                with cc:
+                                    if c_row["ESTADO_CANDIDATO"] not in ["Aprobado - Pasa a Contratación (Juan Camilo)", "Contratado (Ingresó)"]:
+                                        if st.button("✍️ Pasar a Contratación", key=f"pass_{cid}", type="primary", use_container_width=True):
+                                            enviar_post_apps_script({
+                                                "action": "update_candidato_estado",
+                                                "id_cand": cid,
+                                                "id_req": req_sel_id,
+                                                "estado_candidato": "Aprobado - Pasa a Contratación (Juan Camilo)",
+                                                "fecha_ingreso": str(datos_actuales["FECHA_OBJETIVO"]),
+                                                "pasar_req_a_contratacion": True
+                                            })
+                                            limpiar_cache()
+                                            st.rerun()
+                                    if c_row["ESTADO_CANDIDATO"] not in ["Desiste / No contesta", "Rechazado", "Contratado (Ingresó)"]:
+                                        if st.button("❌ Desiste / Descartar", key=f"desc_{cid}", use_container_width=True):
+                                            enviar_post_apps_script({
+                                                "action": "update_candidato_estado",
+                                                "id_cand": cid,
+                                                "id_req": req_sel_id,
+                                                "estado_candidato": "Desiste / No contesta",
+                                                "pasar_req_a_contratacion": False
+                                            })
+                                            limpiar_cache()
+                                            st.rerun()
+                    else:
+                        st.info("Aún no hay candidatos postulados para esta vacante. Registra el primero abajo:")
+
+                    # Formulario rápido para registrar nuevo candidato
+                    with st.expander("➕ Registrar Nuevo Candidato", expanded=True):
+                        with st.form("form_nuevo_cand", clear_on_submit=True):
+                            cc1, cc2, cc3 = st.columns(3)
+                            nom_cand = cc1.text_input("Nombre Completo *").strip().upper()
+                            ced_cand = cc2.text_input("Cédula *").strip()
+                            tel_cand = cc3.text_input("Teléfono / WhatsApp").strip()
+                            
+                            cc4, cc5, cc6 = st.columns(3)
+                            placa_cand = cc4.text_input("Placa Vehículo").strip().upper()
+                            est_cand = cc5.selectbox("Estado Inicial", ESTADOS_CANDIDATO)
+                            fec_ing = cc6.date_input("Fecha estimada ingreso", value=date.today())
+                            notas_c = st.text_input("Notas rápidas (Ej: Enviado a jefe de zona, papeles completos)")
+                            
+                            if st.form_submit_button("💾 Guardar Candidato", type="primary", use_container_width=True):
+                                if not nom_cand:
+                                    st.error("El nombre del candidato es obligatorio.")
+                                else:
+                                    try:
+                                        id_c = generar_nuevo_id(df_cand, "CAN", "ID_CAND")
+                                        analista_reg = user["nombre"]
+                                        pasar_cont = (est_cand == "Aprobado - Pasa a Contratación (Juan Camilo)")
+                                        
+                                        enviar_post_apps_script({
+                                            "action": "add_candidato",
+                                            "id_req": req_sel_id,
+                                            "pasar_req_a_contratacion": pasar_cont,
+                                            "row": [
+                                                id_c, req_sel_id, date.today().strftime("%Y-%m-%d"),
+                                                nom_cand, ced_cand, tel_cand, placa_cand,
+                                                est_cand, fec_ing.strftime("%Y-%m-%d"), analista_reg, notas_c
+                                            ]
+                                        })
+                                        # Actualizar quién de GH está gestionando la vacante
+                                        if rol == "Gestión Humana":
+                                            enviar_post_apps_script({
+                                                "action": "update_requerimiento",
+                                                "id_req": req_sel_id,
+                                                "analista_gh": user["nombre"],
+                                                "estado": "Contratación" if pasar_cont else datos_actuales["ESTADO"],
+                                                "observaciones": str(datos_actuales["OBSERVACIONES"]),
+                                                "ultima_actualizacion": datetime.now().strftime("%Y-%m-%d %H:%M")
+                                            })
+                                        limpiar_cache()
+                                        st.success(f"Candidato {nom_cand} registrado.")
+                                        time.sleep(1)
+                                        st.rerun()
+                                    except Exception as e:
+                                        st.error(f"Error registrando candidato: {e}")
 
 # ------------------------------------------------------------------------------
 # TAB 4: BANDEJA DE CONTRATACIÓN (JUAN CAMILO BERRÍO)
 # ------------------------------------------------------------------------------
 with tab4:
     st.subheader("✍️ Personal Listo para Firma de Contrato (Juan Camilo Berrío)")
-    st.caption("Aquí aparecen automáticamente los candidatos que Gestión Humana marcó como 'Aprobado - Pasa a Contratación'.")
+    st.caption("Candidatos aprobados por Gestión Humana listos para formalizar ingreso.")
     
     if df_cand.empty:
         st.info("No hay candidatos en proceso de contratación.")
@@ -841,7 +966,7 @@ with tab4:
             st.success("🎉 ¡Al día! No hay candidatos pendientes por firma de contrato en este momento.")
         else:
             en_proceso_firma = en_proceso_firma.merge(
-                df_req[["ID_REQ", "CIUDAD", "CLIENTE", "CARGO", "CONTRATO", "SALARIO", "RODAMIENTO", "SOLICITANTE"]],
+                df_req[["ID_REQ", "CIUDAD", "CLIENTE", "CARGO", "VEHICULO", "CONTRATO", "SALARIO", "RODAMIENTO", "SOLICITANTE"]],
                 on="ID_REQ",
                 how="left"
             )
@@ -849,7 +974,7 @@ with tab4:
             st.dataframe(
                 en_proceso_firma[[
                     "ID_CAND", "ID_REQ", "NOMBRE_CANDIDATO", "CEDULA", "TELEFONO",
-                    "CIUDAD", "CLIENTE", "CARGO", "CONTRATO", "SALARIO", "RODAMIENTO", "FECHA_INGRESO"
+                    "CIUDAD", "CLIENTE", "CARGO", "VEHICULO", "CONTRATO", "SALARIO", "RODAMIENTO", "FECHA_INGRESO"
                 ]],
                 use_container_width=True,
                 hide_index=True
