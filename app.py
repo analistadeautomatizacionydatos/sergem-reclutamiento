@@ -4,6 +4,7 @@ import requests
 from datetime import datetime, date, timedelta
 import time
 import os
+import re
 
 # ==============================================================================
 # CONFIGURACIÓN DE PÁGINA E ÍCONO DEL NAVEGADOR
@@ -391,6 +392,20 @@ def obtener_permisos_rol(rol_str):
         return ["tablero", "contratacion"]
     return ["tablero", "nueva_solicitud"]
 
+def extraer_persona_historica(obs_str):
+    """Extrae el nombre del trabajador desde el histórico de seguimiento para vacantes cerradas antiguas."""
+    txt = str(obs_str)
+    if "[Histórico seguimiento]:" not in txt:
+        return ""
+    seg = txt.split("[Histórico seguimiento]:", 1)[1].strip()
+    # Buscar patrones tipo "ACTIVO EL ... - NOMBRE" o "BACKUP - NOMBRE" o "INGRESA NOMBRE"
+    m = re.search(r'(?:ACTIVO[^-\n]*-|BACKUP\s*-|INGRESA\s+)([A-ZÁÉÍÓÚÑ\s]{5,45})', seg)
+    if m:
+        nombre = re.sub(r'\s+', ' ', m.group(1)).strip(" -|.")
+        if len(nombre.split()) >= 2:
+            return nombre
+    return ""
+
 # ==============================================================================
 # CARGA INICIAL Y AUTENTICACIÓN PRIVADA
 # ==============================================================================
@@ -519,23 +534,53 @@ with col_h_txt:
 # ==============================================================================
 df_req = df_req_global.copy()
 
-# Si el usuario es Jefe de Zona, aislar estrictamente sus propios requerimientos
 if not df_req.empty and es_jefe_zona:
     nombre_jefe = user["nombre"].strip().lower()
     df_req = df_req[df_req["SOLICITANTE"].astype(str).str.strip().str.lower() == nombre_jefe].copy()
 
 if not df_req.empty:
+    nombres_contratados_map = {}
+    nombres_firma_map = {}
+
     if not df_cand.empty:
-        contratados = df_cand[df_cand["ESTADO_CANDIDATO"] == "Contratado (Ingresó)"].groupby("ID_REQ").size()
-        en_firma = df_cand[df_cand["ESTADO_CANDIDATO"] == "Aprobado - Pasa a Contratación (Juan Camilo)"].groupby("ID_REQ").size()
+        df_c_ok = df_cand[df_cand["ESTADO_CANDIDATO"] == "Contratado (Ingresó)"]
+        df_c_fir = df_cand[df_cand["ESTADO_CANDIDATO"] == "Aprobado - Pasa a Contratación (Juan Camilo)"]
+
+        contratados = df_c_ok.groupby("ID_REQ").size()
+        en_firma = df_c_fir.groupby("ID_REQ").size()
+
+        nombres_contratados_map = df_c_ok.groupby("ID_REQ")["NOMBRE_CANDIDATO"].apply(
+            lambda s: ", ".join(s.astype(str).str.strip())
+        ).to_dict()
+        nombres_firma_map = df_c_fir.groupby("ID_REQ")["NOMBRE_CANDIDATO"].apply(
+            lambda s: ", ".join(s.astype(str).str.strip())
+        ).to_dict()
         
         df_req["CONTRATADOS"] = df_req["ID_REQ"].map(contratados).fillna(0).astype(int)
         df_req["EN_FIRMA"] = df_req["ID_REQ"].map(en_firma).fillna(0).astype(int)
     else:
         df_req["CONTRATADOS"] = 0
         df_req["EN_FIRMA"] = 0
-        
+
+    def construir_personal_cubierto(row):
+        rid = row["ID_REQ"]
+        partes = []
+        if rid in nombres_contratados_map and nombres_contratados_map[rid]:
+            partes.append(f"✅ {nombres_contratados_map[rid]}")
+        if rid in nombres_firma_map and nombres_firma_map[rid]:
+            partes.append(f"✍️ En firma: {nombres_firma_map[rid]}")
+        if partes:
+            return " | ".join(partes)
+        # Para solicitudes cerradas históricas sin fila en Candidatos, extraer de observaciones
+        if str(row.get("ESTADO", "")) == "Cerrada":
+            hist_nom = extraer_persona_historica(row.get("OBSERVACIONES", ""))
+            if hist_nom:
+                return f"✅ {hist_nom}"
+        return "— Pendiente —"
+
+    df_req["PERSONAL_CUBIERTO"] = df_req.apply(construir_personal_cubierto, axis=1)
     df_req["PENDIENTES"] = (df_req["CANTIDAD"] - df_req["CONTRATADOS"]).clip(lower=0)
+    
     prioridades = df_req.apply(calcular_prioridad, axis=1)
     df_req["PRIORIDAD"] = [p[0] for p in prioridades]
     df_req["ORDEN_PRIO"] = [p[1] for p in prioridades]
@@ -600,14 +645,14 @@ def render_tab_tablero():
         col_f1, col_f2, col_f3 = st.columns(3)
         filtro_estado = col_f1.multiselect("Estado", options=ESTADOS_REQ, default=["Activa", "Contratación", "En pausa"])
         filtro_vehiculo = col_f2.multiselect("Tipo de Vehículo", options=sorted(df_req["VEHICULO"].astype(str).unique()))
-        filtro_ciudad = col_f3.text_input("Buscar Ciudad o Cliente", placeholder="Ej: Cali, Éxito...")
+        filtro_ciudad = col_f3.text_input("Buscar Ciudad, Cliente o Persona", placeholder="Ej: Cali, Éxito, Samuel...")
         filtro_jefe = []
     else:
         col_f1, col_f2, col_f3, col_f4 = st.columns(4)
         filtro_estado = col_f1.multiselect("Estado", options=ESTADOS_REQ, default=["Activa", "Contratación", "En pausa"])
         filtro_vehiculo = col_f2.multiselect("Tipo de Vehículo", options=sorted(df_req["VEHICULO"].astype(str).unique()))
         filtro_jefe = col_f3.multiselect("Jefe de Zona", options=sorted(df_req["SOLICITANTE"].astype(str).unique()))
-        filtro_ciudad = col_f4.text_input("Buscar Ciudad o Cliente", placeholder="Ej: Cali, Éxito...")
+        filtro_ciudad = col_f4.text_input("Buscar Ciudad, Cliente o Persona", placeholder="Ej: Cali, Éxito, Samuel...")
 
     df_vista = df_req.copy()
     if filtro_estado:
@@ -619,7 +664,8 @@ def render_tab_tablero():
     if filtro_ciudad:
         mask = (
             df_vista["CIUDAD"].astype(str).str.contains(filtro_ciudad, case=False, na=False) |
-            df_vista["CLIENTE"].astype(str).str.contains(filtro_ciudad, case=False, na=False)
+            df_vista["CLIENTE"].astype(str).str.contains(filtro_ciudad, case=False, na=False) |
+            df_vista["PERSONAL_CUBIERTO"].astype(str).str.contains(filtro_ciudad, case=False, na=False)
         )
         df_vista = df_vista[mask]
 
@@ -628,7 +674,8 @@ def render_tab_tablero():
     cols_mostrar = [
         "PRIORIDAD", "ID_REQ", "FECHA_SOLICITUD", "FECHA_OBJETIVO", "ESTADO",
         "SOLICITANTE", "CIUDAD", "CLIENTE", "CARGO", "VEHICULO",
-        "CANTIDAD", "CONTRATADOS", "EN_FIRMA", "PENDIENTES", "ANALISTA_GH", "OBSERVACIONES"
+        "CANTIDAD", "CONTRATADOS", "EN_FIRMA", "PENDIENTES", "PERSONAL_CUBIERTO",
+        "ANALISTA_GH", "OBSERVACIONES"
     ]
     st.dataframe(
         df_vista[cols_mostrar],
@@ -643,6 +690,7 @@ def render_tab_tablero():
             "CONTRATADOS": st.column_config.NumberColumn("Contr."),
             "EN_FIRMA": st.column_config.NumberColumn("Firma"),
             "PENDIENTES": st.column_config.NumberColumn("Pend."),
+            "PERSONAL_CUBIERTO": st.column_config.TextColumn("Persona(s) que Cubren el Cupo", width="large"),
         }
     )
 
@@ -650,7 +698,6 @@ def render_tab_nueva_solicitud():
     st.subheader("Radicar Nueva Solicitud de Personal")
     st.caption("La solicitud llegará automáticamente a la bandeja compartida de Gestión Humana (Carolina y María José).")
     
-    # Paso 2: Si hay un borrador listo para confirmar, mostrar tarjeta de verificación
     if st.session_state.borrador_solicitud is not None:
         b = st.session_state.borrador_solicitud
         st.warning("⚠️ **Verifica que todos los datos sean correctos antes de radicar la solicitud:**")
@@ -704,7 +751,6 @@ def render_tab_nueva_solicitud():
             st.rerun()
         return
 
-    # Paso 1: Formulario limpio (sin sueldo, rodamiento ni auxilio de datos)
     col_z1, col_z2, col_z3 = st.columns(3)
     jefes_lista = list(ESTRUCTURA_ZONAS.keys())
     
