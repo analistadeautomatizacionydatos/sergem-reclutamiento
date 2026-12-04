@@ -276,6 +276,7 @@ ESTADOS_CANDIDATO = [
     "Aprobado - Pasa a Contratación (Juan Camilo)",
     "Contratado (Ingresó)",
     "Desistido (Reportado por Jefe de Zona)",
+    "Desistido - Documentos Anulados (Camilo)",
     "Desiste / No contesta",
     "Rechazado"
 ]
@@ -558,7 +559,10 @@ if not df_req.empty:
     if not df_cand.empty:
         df_c_ok = df_cand[df_cand["ESTADO_CANDIDATO"] == "Contratado (Ingresó)"]
         df_c_fir = df_cand[df_cand["ESTADO_CANDIDATO"] == "Aprobado - Pasa a Contratación (Juan Camilo)"]
-        df_c_des = df_cand[df_cand["ESTADO_CANDIDATO"] == "Desistido (Reportado por Jefe de Zona)"]
+        df_c_des = df_cand[df_cand["ESTADO_CANDIDATO"].isin([
+            "Desistido (Reportado por Jefe de Zona)",
+            "Desistido - Documentos Anulados (Camilo)"
+        ])]
 
         contratados = df_c_ok.groupby("ID_REQ").size()
         en_firma = df_c_fir.groupby("ID_REQ").size()
@@ -743,7 +747,12 @@ def render_tab_tablero():
 
                 cands_de_req = df_cand[
                     (df_cand["ID_REQ"] == req_nov) &
-                    (~df_cand["ESTADO_CANDIDATO"].isin(["Desistido (Reportado por Jefe de Zona)", "Desiste / No contesta", "Rechazado"]))
+                    (~df_cand["ESTADO_CANDIDATO"].isin([
+                        "Desistido (Reportado por Jefe de Zona)",
+                        "Desistido - Documentos Anulados (Camilo)",
+                        "Desiste / No contesta",
+                        "Rechazado"
+                    ]))
                 ] if not df_cand.empty else pd.DataFrame()
 
                 opciones_cand = ["(Novedad general sobre la vacante — sin candidato específico)"]
@@ -771,7 +780,6 @@ def render_tab_tablero():
                         es_cancelacion = ("Cancelar vacante" in motivo_nov or "Cerrar vacante" in motivo_nov)
                         nuevo_estado_req = "Cancelada" if es_cancelacion else "Activa"
 
-                        # Si seleccionó un candidato específico, marcarlo como Desistido y reactivar la vacante
                         if cand_nov_sel in mapa_cand_id:
                             id_c_target = mapa_cand_id[cand_nov_sel]
                             enviar_post_apps_script({
@@ -794,7 +802,7 @@ def render_tab_tablero():
                         })
 
                         limpiar_cache()
-                        st.success(f"✅ Novedad registrada en **{req_nov}**. Contratación y Gestión Humana ya pueden visualizar el estado.")
+                        st.success(f"✅ Novedad registrada en **{req_nov}**. Contratación (Juan Camilo) y Gestión Humana ya pueden visualizar el estado.")
                         time.sleep(1.5)
                         st.rerun()
                     except Exception as e:
@@ -1080,7 +1088,13 @@ def render_tab_gestion_humana():
                                     })
                                     limpiar_cache()
                                     st.rerun()
-                            if c_row["ESTADO_CANDIDATO"] not in ["Desiste / No contesta", "Desistido (Reportado por Jefe de Zona)", "Rechazado", "Contratado (Ingresó)"]:
+                            if c_row["ESTADO_CANDIDATO"] not in [
+                                "Desiste / No contesta",
+                                "Desistido (Reportado por Jefe de Zona)",
+                                "Desistido - Documentos Anulados (Camilo)",
+                                "Rechazado",
+                                "Contratado (Ingresó)"
+                            ]:
                                 if st.button("❌ Desiste / Descartar", key=f"desc_{cid}", use_container_width=True):
                                     enviar_post_apps_script({
                                         "action": "update_candidato_estado",
@@ -1144,89 +1158,153 @@ def render_tab_gestion_humana():
                                 st.error(f"Error registrando candidato: {e}")
 
 def render_tab_contratacion():
-    st.subheader("✍️ Personal Listo para Firma de Contrato (Juan Camilo Berrío)")
-    st.caption("Candidatos aprobados por Gestión Humana listos para formalizar ingreso.")
-    
-    if not df_cand.empty:
-        desistidos_recientes = df_cand[df_cand["ESTADO_CANDIDATO"] == "Desistido (Reportado por Jefe de Zona)"]
-        if not desistidos_recientes.empty:
-            with st.expander(f"⚠️ Alerta: {len(desistidos_recientes)} Candidato(s) Reportados como Desistidos por Jefes de Zona", expanded=False):
-                st.dataframe(
-                    desistidos_recientes[["ID_CAND", "ID_REQ", "NOMBRE_CANDIDATO", "CEDULA", "NOTAS_SEGUIMIENTO"]],
-                    use_container_width=True,
-                    hide_index=True
-                )
+    st.subheader("✍️ Gestión de Contratación y Documentación (Juan Camilo Berrío)")
+    st.caption("Control de firmas de contrato, ingresos y anulación documental por desistimiento.")
 
     if df_cand.empty:
         st.info("No hay candidatos en proceso de contratación.")
         return
 
+    # 1. ALERTA ACTIVA DE DESISTIDOS PENDIENTES DE ANULAR DOCUMENTOS
+    desistidos_pendientes = df_cand[
+        df_cand["ESTADO_CANDIDATO"] == "Desistido (Reportado por Jefe de Zona)"
+    ].copy()
+
+    if not desistidos_pendientes.empty:
+        desistidos_pendientes = desistidos_pendientes.merge(
+            df_req_global[["ID_REQ", "CIUDAD", "CLIENTE", "CARGO", "SOLICITANTE"]],
+            on="ID_REQ",
+            how="left"
+        )
+        st.error(f"🚨 **ATENCIÓN DOCUMENTAL:** Hay **{len(desistidos_pendientes)} candidato(s)** reportado(s) como desistidos. Por favor anula/archiva su carpeta de contrato y confirma abajo:")
+        st.dataframe(
+            desistidos_pendientes[[
+                "ID_CAND", "ID_REQ", "NOMBRE_CANDIDATO", "CEDULA",
+                "CIUDAD", "CLIENTE", "SOLICITANTE", "NOTAS_SEGUIMIENTO"
+            ]],
+            use_container_width=True,
+            hide_index=True
+        )
+
+        c_des1, c_des2 = st.columns([2.2, 1])
+        cand_anular = c_des1.selectbox(
+            "Seleccione candidato para confirmar anulación/archivo de carpeta:",
+            options=desistidos_pendientes["ID_CAND"].tolist(),
+            format_func=lambda x: f"{x} - {desistidos_pendientes.loc[desistidos_pendientes['ID_CAND']==x, 'NOMBRE_CANDIDATO'].values[0]} ({desistidos_pendientes.loc[desistidos_pendientes['ID_CAND']==x, 'CLIENTE'].values[0]})"
+        )
+        c_des2.write("")
+        c_des2.write("")
+        if c_des2.button("📁 Confirmar Carpeta Anulada / Archivada", use_container_width=True):
+            try:
+                id_req_des = desistidos_pendientes.loc[desistidos_pendientes["ID_CAND"] == cand_anular, "ID_REQ"].values[0]
+                enviar_post_apps_script({
+                    "action": "update_candidato_estado",
+                    "actor": user["nombre"],
+                    "id_cand": cand_anular,
+                    "id_req": id_req_des,
+                    "estado_candidato": "Desistido - Documentos Anulados (Camilo)",
+                    "nota_extra": f"Carpeta anulada/archivada por {user['nombre']} el {date.today()}"
+                })
+                limpiar_cache()
+                st.success("✅ Anulación documental registrada en la traza.")
+                time.sleep(1.2)
+                st.rerun()
+            except Exception as e:
+                st.error(f"Error registrando anulación: {e}")
+        st.divider()
+
+    # 2. CANDIDATOS LISTOS PARA FIRMA DE CONTRATO
+    st.markdown("#### 📋 Personal Listo para Firma de Contrato")
     en_proceso_firma = df_cand[
         df_cand["ESTADO_CANDIDATO"] == "Aprobado - Pasa a Contratación (Juan Camilo)"
     ].copy()
     
     if en_proceso_firma.empty:
         st.success("🎉 ¡Al día! No hay candidatos pendientes por firma de contrato en este momento.")
-        return
-
-    en_proceso_firma = en_proceso_firma.merge(
-        df_req_global[["ID_REQ", "CIUDAD", "CLIENTE", "CARGO", "VEHICULO", "CONTRATO", "SOLICITANTE"]],
-        on="ID_REQ",
-        how="left"
-    )
-    
-    st.dataframe(
-        en_proceso_firma[[
-            "ID_CAND", "ID_REQ", "NOMBRE_CANDIDATO", "CEDULA", "TELEFONO",
-            "CIUDAD", "CLIENTE", "CARGO", "VEHICULO", "CONTRATO", "SOLICITANTE", "FECHA_INGRESO"
-        ]],
-        use_container_width=True,
-        hide_index=True
-    )
-    
-    st.divider()
-    st.markdown("#### Confirmar Firma e Ingreso del Trabajador")
-    col_f_a, col_f_b, col_f_c = st.columns([2, 1, 1])
-    
-    cand_firmar = col_f_a.selectbox(
-        "Seleccione candidato que ya firmó contrato:",
-        options=en_proceso_firma["ID_CAND"].tolist(),
-        format_func=lambda x: f"{x} - {en_proceso_firma.loc[en_proceso_firma['ID_CAND']==x, 'NOMBRE_CANDIDATO'].values[0]} ({en_proceso_firma.loc[en_proceso_firma['ID_CAND']==x, 'CLIENTE'].values[0]})"
-    )
-    fecha_real_ing = col_f_b.date_input("Fecha real de ingreso", value=date.today())
-    accion_firma = col_f_c.selectbox("Resultado", ["Contratado (Ingresó)", "Desistido - No llegó a firmar", "Desiste / No contesta"])
-    
-    if st.button("✅ Confirmar Estado de Contratación", type="primary"):
-        try:
-            id_req_asociado = en_proceso_firma.loc[en_proceso_firma["ID_CAND"] == cand_firmar, "ID_REQ"].values[0]
-            cant_pedida = int(df_req_global.loc[df_req_global["ID_REQ"] == id_req_asociado, "CANTIDAD"].values[0])
-            ya_contratados = len(df_cand[(df_cand["ID_REQ"] == id_req_asociado) & (df_cand["ESTADO_CANDIDATO"] == "Contratado (Ingresó)")])
-            cerrar_automatico = (accion_firma == "Contratado (Ingresó)" and (ya_contratados + 1) >= cant_pedida)
-            reactivar_vacante = (accion_firma != "Contratado (Ingresó)")
-            
-            enviar_post_apps_script({
-                "action": "update_candidato_estado",
-                "actor": user["nombre"],
-                "id_cand": cand_firmar,
-                "id_req": id_req_asociado,
-                "estado_candidato": accion_firma,
-                "fecha_ingreso": fecha_real_ing.strftime("%Y-%m-%d"),
-                "pasar_req_a_contratacion": False,
-                "reactivar_req": reactivar_vacante,
-                "cerrar_req": cerrar_automatico
-            })
-            
-            if cerrar_automatico:
-                st.toast(f"¡Todos los cupos de {id_req_asociado} fueron cubiertos! Solicitud marcada como CERRADA.")
-            elif accion_firma == "Contratado (Ingresó)":
-                st.toast("Trabajador contratado. Ya aparece en la bandeja de Afiliaciones (Alejandro Ordóñez).")
+    else:
+        en_proceso_firma = en_proceso_firma.merge(
+            df_req_global[["ID_REQ", "CIUDAD", "CLIENTE", "CARGO", "VEHICULO", "CONTRATO", "SOLICITANTE"]],
+            on="ID_REQ",
+            how="left"
+        )
+        
+        st.dataframe(
+            en_proceso_firma[[
+                "ID_CAND", "ID_REQ", "NOMBRE_CANDIDATO", "CEDULA", "TELEFONO",
+                "CIUDAD", "CLIENTE", "CARGO", "VEHICULO", "CONTRATO", "SOLICITANTE", "FECHA_INGRESO"
+            ]],
+            use_container_width=True,
+            hide_index=True
+        )
+        
+        st.markdown("#### Confirmar Firma e Ingreso del Trabajador")
+        col_f_a, col_f_b, col_f_c = st.columns([2, 1, 1])
+        
+        cand_firmar = col_f_a.selectbox(
+            "Seleccione candidato que ya firmó contrato:",
+            options=en_proceso_firma["ID_CAND"].tolist(),
+            format_func=lambda x: f"{x} - {en_proceso_firma.loc[en_proceso_firma['ID_CAND']==x, 'NOMBRE_CANDIDATO'].values[0]} ({en_proceso_firma.loc[en_proceso_firma['ID_CAND']==x, 'CLIENTE'].values[0]})"
+        )
+        fecha_real_ing = col_f_b.date_input("Fecha real de ingreso", value=date.today())
+        accion_firma = col_f_c.selectbox("Resultado", ["Contratado (Ingresó)", "Desistido - Documentos Anulados (Camilo)", "Desiste / No contesta"])
+        
+        if st.button("✅ Confirmar Estado de Contratación", type="primary"):
+            try:
+                id_req_asociado = en_proceso_firma.loc[en_proceso_firma["ID_CAND"] == cand_firmar, "ID_REQ"].values[0]
+                cant_pedida = int(df_req_global.loc[df_req_global["ID_REQ"] == id_req_asociado, "CANTIDAD"].values[0])
+                ya_contratados = len(df_cand[(df_cand["ID_REQ"] == id_req_asociado) & (df_cand["ESTADO_CANDIDATO"] == "Contratado (Ingresó)")])
+                cerrar_automatico = (accion_firma == "Contratado (Ingresó)" and (ya_contratados + 1) >= cant_pedida)
+                reactivar_vacante = (accion_firma != "Contratado (Ingresó)")
                 
-            limpiar_cache()
-            st.success("Estado actualizado correctamente.")
-            time.sleep(1.5)
-            st.rerun()
-        except Exception as e:
-            st.error(f"Error confirmando contratación: {e}")
+                enviar_post_apps_script({
+                    "action": "update_candidato_estado",
+                    "actor": user["nombre"],
+                    "id_cand": cand_firmar,
+                    "id_req": id_req_asociado,
+                    "estado_candidato": accion_firma,
+                    "fecha_ingreso": fecha_real_ing.strftime("%Y-%m-%d"),
+                    "pasar_req_a_contratacion": False,
+                    "reactivar_req": reactivar_vacante,
+                    "cerrar_req": cerrar_automatico
+                })
+                
+                if cerrar_automatico:
+                    st.toast(f"¡Todos los cupos de {id_req_asociado} fueron cubiertos! Solicitud marcada como CERRADA.")
+                elif accion_firma == "Contratado (Ingresó)":
+                    st.toast("Trabajador contratado. Ya aparece en la bandeja de Afiliaciones (Alejandro Ordóñez).")
+                    
+                limpiar_cache()
+                st.success("Estado actualizado correctamente.")
+                time.sleep(1.5)
+                st.rerun()
+            except Exception as e:
+                st.error(f"Error confirmando contratación: {e}")
+
+    # 3. TRAZA HISTÓRICA DE CONTRATACIÓN (FIRMADOS Y DESISTIDOS ANULADOS)
+    st.divider()
+    traza_camilo = df_cand[
+        df_cand["ESTADO_CANDIDATO"].isin([
+            "Contratado (Ingresó)",
+            "Desistido - Documentos Anulados (Camilo)",
+            "Desistido (Reportado por Jefe de Zona)"
+        ])
+    ].copy()
+
+    if not traza_camilo.empty:
+        traza_camilo = traza_camilo.merge(
+            df_req_global[["ID_REQ", "CIUDAD", "CLIENTE", "CARGO", "SOLICITANTE"]],
+            on="ID_REQ",
+            how="left"
+        )
+        with st.expander(f"🗂️ Traza Histórica de Contratación y Desistimientos ({len(traza_camilo)} registros)", expanded=False):
+            st.dataframe(
+                traza_camilo[[
+                    "ID_CAND", "ID_REQ", "NOMBRE_CANDIDATO", "CEDULA",
+                    "CIUDAD", "CLIENTE", "ESTADO_CANDIDATO", "FECHA_INGRESO", "NOTAS_SEGUIMIENTO"
+                ]].iloc[::-1],
+                use_container_width=True,
+                hide_index=True
+            )
 
 def render_tab_afiliaciones():
     st.subheader("🏥 Control de Afiliaciones a Seguridad Social (Alejandro Ordóñez)")
