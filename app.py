@@ -259,13 +259,23 @@ MOTIVOS_MAESTRO = [
     "Apoyo Temporada / Alta Demanda"
 ]
 
-ROLES_SISTEMA = ["Jefe de Zona", "Gestión Humana", "Contratación", "Gerencia", "Administrador"]
+NOVEDADES_JEFE_ZONA = [
+    "Desistido - No se presentó a firmar contrato",
+    "Desistido - No se presentó a inducción / primer día",
+    "Desistido - Aceptó otra oferta / No contesta",
+    "No apto en operación - Rechazado en prueba / almacén",
+    "Documentación o vehículo no cumple requisito",
+    "Cupo cancelado por el cliente (Cerrar vacante)"
+]
+
+ROLES_SISTEMA = ["Jefe de Zona", "Gestión Humana", "Contratación", "Afiliaciones", "Gerencia", "Administrador"]
 ESTADOS_REQ = ["Activa", "Contratación", "En pausa", "Cancelada", "Cerrada"]
 ESTADOS_CANDIDATO = [
     "En filtro / Entrevista GH",
     "Enviado a Jefe de Zona",
     "Aprobado - Pasa a Contratación (Juan Camilo)",
     "Contratado (Ingresó)",
+    "Desistido (Reportado por Jefe de Zona)",
     "Desiste / No contesta",
     "Rechazado"
 ]
@@ -280,7 +290,7 @@ COLS_REQ = [
 COLS_CAND = [
     "ID_CAND", "ID_REQ", "FECHA_REGISTRO", "NOMBRE_CANDIDATO", "CEDULA",
     "TELEFONO", "PLACA_VEHICULO", "ESTADO_CANDIDATO", "FECHA_INGRESO",
-    "ANALISTA", "NOTAS_SEGUIMIENTO"
+    "ANALISTA", "NOTAS_SEGUIMIENTO", "ESTADO_AFILIACION"
 ]
 
 COLS_HIST = ["FECHA_HORA", "USUARIO", "MODULO", "ID_REGISTRO", "ACCION", "DETALLE"]
@@ -321,6 +331,8 @@ def cargar_datos():
     if not df_cand.empty:
         df_cand["FECHA_REGISTRO"] = limpiar_col_fecha(df_cand["FECHA_REGISTRO"])
         df_cand["FECHA_INGRESO"] = limpiar_col_fecha(df_cand["FECHA_INGRESO"])
+        if "ESTADO_AFILIACION" not in df_cand.columns:
+            df_cand["ESTADO_AFILIACION"] = ""
         
     return df_req, df_cand, df_users, df_hist
 
@@ -385,20 +397,20 @@ def clasificar_vehiculo_kpi(v):
 def obtener_permisos_rol(rol_str):
     r = str(rol_str).strip().lower()
     if "admin" in r or "gerencia" in r:
-        return ["tablero", "nueva_solicitud", "gestion_humana", "contratacion", "admin"]
+        return ["tablero", "nueva_solicitud", "gestion_humana", "contratacion", "afiliaciones", "admin"]
     if "humana" in r or "gh" in r:
         return ["tablero", "gestion_humana"]
     if "contrataci" in r:
         return ["tablero", "contratacion"]
+    if "afiliaci" in r:
+        return ["tablero", "afiliaciones"]
     return ["tablero", "nueva_solicitud"]
 
 def extraer_persona_historica(obs_str):
-    """Extrae el nombre del trabajador desde el histórico de seguimiento para vacantes cerradas antiguas."""
     txt = str(obs_str)
     if "[Histórico seguimiento]:" not in txt:
         return ""
     seg = txt.split("[Histórico seguimiento]:", 1)[1].strip()
-    # Buscar patrones tipo "ACTIVO EL ... - NOMBRE" o "BACKUP - NOMBRE" o "INGRESA NOMBRE"
     m = re.search(r'(?:ACTIVO[^-\n]*-|BACKUP\s*-|INGRESA\s+)([A-ZÁÉÍÓÚÑ\s]{5,45})', seg)
     if m:
         nombre = re.sub(r'\s+', ' ', m.group(1)).strip(" -|.")
@@ -541,18 +553,31 @@ if not df_req.empty and es_jefe_zona:
 if not df_req.empty:
     nombres_contratados_map = {}
     nombres_firma_map = {}
+    nombres_desistidos_map = {}
 
     if not df_cand.empty:
         df_c_ok = df_cand[df_cand["ESTADO_CANDIDATO"] == "Contratado (Ingresó)"]
         df_c_fir = df_cand[df_cand["ESTADO_CANDIDATO"] == "Aprobado - Pasa a Contratación (Juan Camilo)"]
+        df_c_des = df_cand[df_cand["ESTADO_CANDIDATO"] == "Desistido (Reportado por Jefe de Zona)"]
 
         contratados = df_c_ok.groupby("ID_REQ").size()
         en_firma = df_c_fir.groupby("ID_REQ").size()
 
-        nombres_contratados_map = df_c_ok.groupby("ID_REQ")["NOMBRE_CANDIDATO"].apply(
+        def fmt_contratado(row_c):
+            nom = str(row_c["NOMBRE_CANDIDATO"]).strip()
+            af = str(row_c.get("ESTADO_AFILIACION", "")).strip()
+            if af == "Afiliado Completo":
+                return f"✅ {nom} (🏥 Afiliado)"
+            return f"✅ {nom} (⏳ Pend. Afiliación)"
+
+        df_c_ok = df_c_ok.copy()
+        df_c_ok["LABEL_OK"] = df_c_ok.apply(fmt_contratado, axis=1)
+
+        nombres_contratados_map = df_c_ok.groupby("ID_REQ")["LABEL_OK"].apply(lambda s: ", ".join(s)).to_dict()
+        nombres_firma_map = df_c_fir.groupby("ID_REQ")["NOMBRE_CANDIDATO"].apply(
             lambda s: ", ".join(s.astype(str).str.strip())
         ).to_dict()
-        nombres_firma_map = df_c_fir.groupby("ID_REQ")["NOMBRE_CANDIDATO"].apply(
+        nombres_desistidos_map = df_c_des.groupby("ID_REQ")["NOMBRE_CANDIDATO"].apply(
             lambda s: ", ".join(s.astype(str).str.strip())
         ).to_dict()
         
@@ -566,12 +591,13 @@ if not df_req.empty:
         rid = row["ID_REQ"]
         partes = []
         if rid in nombres_contratados_map and nombres_contratados_map[rid]:
-            partes.append(f"✅ {nombres_contratados_map[rid]}")
+            partes.append(nombres_contratados_map[rid])
         if rid in nombres_firma_map and nombres_firma_map[rid]:
             partes.append(f"✍️ En firma: {nombres_firma_map[rid]}")
+        if rid in nombres_desistidos_map and nombres_desistidos_map[rid]:
+            partes.append(f"⚠️ Desistió: {nombres_desistidos_map[rid]}")
         if partes:
             return " | ".join(partes)
-        # Para solicitudes cerradas históricas sin fila en Candidatos, extraer de observaciones
         if str(row.get("ESTADO", "")) == "Cerrada":
             hist_nom = extraer_persona_historica(row.get("OBSERVACIONES", ""))
             if hist_nom:
@@ -693,6 +719,86 @@ def render_tab_tablero():
             "PERSONAL_CUBIERTO": st.column_config.TextColumn("Persona(s) que Cubren el Cupo", width="large"),
         }
     )
+
+    # --------------------------------------------------------------------------
+    # BLOQUE DE REPORTE DE NOVEDADES / DESISTIDOS PARA JEFES DE ZONA Y ADMIN
+    # --------------------------------------------------------------------------
+    if es_jefe_zona or "admin" in permisos:
+        st.divider()
+        with st.expander("📢 Reportar Novedad sobre Candidato o Vacante (Ej: Desistido / No llegó a firmar)", expanded=es_jefe_zona):
+            st.caption("Si un candidato no se presentó a firmar contrato o a trabajar, repórtalo aquí para alertar de inmediato a Contratación (Juan Camilo) y reactivar el cupo en Gestión Humana.")
+            
+            reqs_abiertas_zona = df_req[df_req["ESTADO"].isin(["Activa", "Contratación", "En pausa"])]
+            if reqs_abiertas_zona.empty:
+                st.info("No hay solicitudes abiertas disponibles para reportar novedades.")
+            else:
+                ids_zona = reqs_abiertas_zona["ID_REQ"].tolist()
+                c_nov1, c_nov2 = st.columns([1.4, 1.6])
+                
+                req_nov = c_nov1.selectbox(
+                    "1. Seleccione la Solicitud (REQ):",
+                    options=ids_zona,
+                    format_func=lambda x: f"{x} - {reqs_abiertas_zona.loc[reqs_abiertas_zona['ID_REQ']==x, 'CIUDAD'].values[0]} ({reqs_abiertas_zona.loc[reqs_abiertas_zona['ID_REQ']==x, 'CLIENTE'].values[0]}) · {reqs_abiertas_zona.loc[reqs_abiertas_zona['ID_REQ']==x, 'ESTADO'].values[0]}"
+                )
+
+                cands_de_req = df_cand[
+                    (df_cand["ID_REQ"] == req_nov) &
+                    (~df_cand["ESTADO_CANDIDATO"].isin(["Desistido (Reportado por Jefe de Zona)", "Desiste / No contesta", "Rechazado"]))
+                ] if not df_cand.empty else pd.DataFrame()
+
+                opciones_cand = ["(Novedad general sobre la vacante — sin candidato específico)"]
+                mapa_cand_id = {}
+                if not cands_de_req.empty:
+                    for _, rc in cands_de_req.iterrows():
+                        etiqueta = f"{rc['ID_CAND']} - {rc['NOMBRE_CANDIDATO']} [{rc['ESTADO_CANDIDATO']}]"
+                        opciones_cand.append(etiqueta)
+                        mapa_cand_id[etiqueta] = rc["ID_CAND"]
+
+                cand_nov_sel = c_nov2.selectbox("2. Seleccione el Candidato involucrado:", opciones_cand)
+                
+                c_nov3, c_nov4 = st.columns([1.4, 1.6])
+                motivo_nov = c_nov3.selectbox("3. Tipo de Novedad / Estado:", NOVEDADES_JEFE_ZONA)
+                detalle_nov = c_nov4.text_input("4. Detalle adicional (opcional):", placeholder="Ej: Se citó a las 8am en almacén y no contestó llamadas...")
+
+                if st.button("🚨 Registrar Novedad y Notificar al Equipo", type="primary"):
+                    try:
+                        ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
+                        obs_previa = str(reqs_abiertas_zona.loc[reqs_abiertas_zona["ID_REQ"] == req_nov, "OBSERVACIONES"].values[0])
+                        nota_completa = f"[{date.today()} - {user['nombre']}] {motivo_nov}"
+                        if detalle_nov.strip():
+                            nota_completa += f": {detalle_nov.strip()}"
+
+                        es_cancelacion = ("Cancelar vacante" in motivo_nov or "Cerrar vacante" in motivo_nov)
+                        nuevo_estado_req = "Cancelada" if es_cancelacion else "Activa"
+
+                        # Si seleccionó un candidato específico, marcarlo como Desistido y reactivar la vacante
+                        if cand_nov_sel in mapa_cand_id:
+                            id_c_target = mapa_cand_id[cand_nov_sel]
+                            enviar_post_apps_script({
+                                "action": "update_candidato_estado",
+                                "actor": user["nombre"],
+                                "id_cand": id_c_target,
+                                "id_req": req_nov,
+                                "estado_candidato": "Desistido (Reportado por Jefe de Zona)",
+                                "nota_extra": nota_completa,
+                                "reactivar_req": not es_cancelacion
+                            })
+
+                        enviar_post_apps_script({
+                            "action": "update_requerimiento",
+                            "actor": user["nombre"],
+                            "id_req": req_nov,
+                            "estado": nuevo_estado_req,
+                            "observaciones": f"{obs_previa} | ⚠️ {nota_completa}",
+                            "ultima_actualizacion": ahora
+                        })
+
+                        limpiar_cache()
+                        st.success(f"✅ Novedad registrada en **{req_nov}**. Contratación y Gestión Humana ya pueden visualizar el estado.")
+                        time.sleep(1.5)
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Error registrando novedad: {e}")
 
 def render_tab_nueva_solicitud():
     st.subheader("Radicar Nueva Solicitud de Personal")
@@ -974,7 +1080,7 @@ def render_tab_gestion_humana():
                                     })
                                     limpiar_cache()
                                     st.rerun()
-                            if c_row["ESTADO_CANDIDATO"] not in ["Desiste / No contesta", "Rechazado", "Contratado (Ingresó)"]:
+                            if c_row["ESTADO_CANDIDATO"] not in ["Desiste / No contesta", "Desistido (Reportado por Jefe de Zona)", "Rechazado", "Contratado (Ingresó)"]:
                                 if st.button("❌ Desiste / Descartar", key=f"desc_{cid}", use_container_width=True):
                                     enviar_post_apps_script({
                                         "action": "update_candidato_estado",
@@ -1018,7 +1124,7 @@ def render_tab_gestion_humana():
                                     "row": [
                                         id_c, req_sel_id, date.today().strftime("%Y-%m-%d"),
                                         nom_cand, ced_cand, tel_cand, placa_cand,
-                                        est_cand, fec_ing.strftime("%Y-%m-%d"), user["nombre"], notas_c
+                                        est_cand, fec_ing.strftime("%Y-%m-%d"), user["nombre"], notas_c, ""
                                     ]
                                 })
                                 enviar_post_apps_script({
@@ -1041,6 +1147,16 @@ def render_tab_contratacion():
     st.subheader("✍️ Personal Listo para Firma de Contrato (Juan Camilo Berrío)")
     st.caption("Candidatos aprobados por Gestión Humana listos para formalizar ingreso.")
     
+    if not df_cand.empty:
+        desistidos_recientes = df_cand[df_cand["ESTADO_CANDIDATO"] == "Desistido (Reportado por Jefe de Zona)"]
+        if not desistidos_recientes.empty:
+            with st.expander(f"⚠️ Alerta: {len(desistidos_recientes)} Candidato(s) Reportados como Desistidos por Jefes de Zona", expanded=False):
+                st.dataframe(
+                    desistidos_recientes[["ID_CAND", "ID_REQ", "NOMBRE_CANDIDATO", "CEDULA", "NOTAS_SEGUIMIENTO"]],
+                    use_container_width=True,
+                    hide_index=True
+                )
+
     if df_cand.empty:
         st.info("No hay candidatos en proceso de contratación.")
         return
@@ -1062,7 +1178,7 @@ def render_tab_contratacion():
     st.dataframe(
         en_proceso_firma[[
             "ID_CAND", "ID_REQ", "NOMBRE_CANDIDATO", "CEDULA", "TELEFONO",
-            "CIUDAD", "CLIENTE", "CARGO", "VEHICULO", "CONTRATO", "FECHA_INGRESO"
+            "CIUDAD", "CLIENTE", "CARGO", "VEHICULO", "CONTRATO", "SOLICITANTE", "FECHA_INGRESO"
         ]],
         use_container_width=True,
         hide_index=True
@@ -1078,7 +1194,7 @@ def render_tab_contratacion():
         format_func=lambda x: f"{x} - {en_proceso_firma.loc[en_proceso_firma['ID_CAND']==x, 'NOMBRE_CANDIDATO'].values[0]} ({en_proceso_firma.loc[en_proceso_firma['ID_CAND']==x, 'CLIENTE'].values[0]})"
     )
     fecha_real_ing = col_f_b.date_input("Fecha real de ingreso", value=date.today())
-    accion_firma = col_f_c.selectbox("Resultado", ["Contratado (Ingresó)", "Desiste / No contesta"])
+    accion_firma = col_f_c.selectbox("Resultado", ["Contratado (Ingresó)", "Desistido - No llegó a firmar", "Desiste / No contesta"])
     
     if st.button("✅ Confirmar Estado de Contratación", type="primary"):
         try:
@@ -1086,6 +1202,7 @@ def render_tab_contratacion():
             cant_pedida = int(df_req_global.loc[df_req_global["ID_REQ"] == id_req_asociado, "CANTIDAD"].values[0])
             ya_contratados = len(df_cand[(df_cand["ID_REQ"] == id_req_asociado) & (df_cand["ESTADO_CANDIDATO"] == "Contratado (Ingresó)")])
             cerrar_automatico = (accion_firma == "Contratado (Ingresó)" and (ya_contratados + 1) >= cant_pedida)
+            reactivar_vacante = (accion_firma != "Contratado (Ingresó)")
             
             enviar_post_apps_script({
                 "action": "update_candidato_estado",
@@ -1095,11 +1212,14 @@ def render_tab_contratacion():
                 "estado_candidato": accion_firma,
                 "fecha_ingreso": fecha_real_ing.strftime("%Y-%m-%d"),
                 "pasar_req_a_contratacion": False,
+                "reactivar_req": reactivar_vacante,
                 "cerrar_req": cerrar_automatico
             })
             
             if cerrar_automatico:
                 st.toast(f"¡Todos los cupos de {id_req_asociado} fueron cubiertos! Solicitud marcada como CERRADA.")
+            elif accion_firma == "Contratado (Ingresó)":
+                st.toast("Trabajador contratado. Ya aparece en la bandeja de Afiliaciones (Alejandro Ordóñez).")
                 
             limpiar_cache()
             st.success("Estado actualizado correctamente.")
@@ -1107,6 +1227,84 @@ def render_tab_contratacion():
             st.rerun()
         except Exception as e:
             st.error(f"Error confirmando contratación: {e}")
+
+def render_tab_afiliaciones():
+    st.subheader("🏥 Control de Afiliaciones a Seguridad Social (Alejandro Ordóñez)")
+    st.caption("Trabajadores que ya firmaron contrato y requieren afiliación a ARL, EPS, Pensión y Caja de Compensación.")
+
+    if df_cand.empty:
+        st.info("No hay trabajadores contratados registrados aún.")
+        return
+
+    contratados_df = df_cand[df_cand["ESTADO_CANDIDATO"] == "Contratado (Ingresó)"].copy()
+    if contratados_df.empty:
+        st.info("Aún no hay trabajadores contratados pendientes de afiliación.")
+        return
+
+    contratados_df["ESTADO_AFILIACION"] = contratados_df["ESTADO_AFILIACION"].replace("", "Pendiente Afiliación").fillna("Pendiente Afiliación")
+    contratados_df = contratados_df.merge(
+        df_req_global[["ID_REQ", "CIUDAD", "CLIENTE", "CARGO", "VEHICULO", "CONTRATO", "SOLICITANTE"]],
+        on="ID_REQ",
+        how="left"
+    )
+
+    pendientes_af = contratados_df[contratados_df["ESTADO_AFILIACION"] != "Afiliado Completo"]
+    completados_af = contratados_df[contratados_df["ESTADO_AFILIACION"] == "Afiliado Completo"]
+
+    ca1, ca2 = st.columns(2)
+    ca1.metric("⏳ Pendientes por Afiliar", len(pendientes_af))
+    ca2.metric("✅ Afiliados Completos", len(completados_af))
+
+    st.markdown("#### ⏳ Bandeja de Pendientes de Afiliación")
+    if pendientes_af.empty:
+        st.success("🎉 ¡Excelente! Todos los trabajadores contratados ya tienen su afiliación completa.")
+    else:
+        st.dataframe(
+            pendientes_af[[
+                "ID_CAND", "ID_REQ", "NOMBRE_CANDIDATO", "CEDULA", "TELEFONO",
+                "CIUDAD", "CLIENTE", "CARGO", "CONTRATO", "FECHA_INGRESO", "ESTADO_AFILIACION", "NOTAS_SEGUIMIENTO"
+            ]],
+            use_container_width=True,
+            hide_index=True
+        )
+
+        st.divider()
+        st.markdown("#### Registrar Avance / Completar Afiliación")
+        col_af1, col_af2, col_af3 = st.columns([2, 1.2, 1.8])
+        cand_af_sel = col_af1.selectbox(
+            "Seleccione trabajador:",
+            options=pendientes_af["ID_CAND"].tolist(),
+            format_func=lambda x: f"{x} - {pendientes_af.loc[pendientes_af['ID_CAND']==x, 'NOMBRE_CANDIDATO'].values[0]} (CC: {pendientes_af.loc[pendientes_af['ID_CAND']==x, 'CEDULA'].values[0]})"
+        )
+        nuevo_est_af = col_af2.selectbox("Estado Afiliación", ["Afiliado Completo", "En trámite (ARL lista / Pend. EPS-Caja)", "Novedad en documentos"])
+        nota_af = col_af3.text_input("Soporte / Novedad (Ej: ARL Sura + EPS Sanitas radicadas)", placeholder="Radicado o detalle...")
+
+        if st.button("💾 Guardar Estado de Afiliación", type="primary"):
+            try:
+                enviar_post_apps_script({
+                    "action": "update_afiliacion",
+                    "actor": user["nombre"],
+                    "id_cand": cand_af_sel,
+                    "estado_afiliacion": nuevo_est_af,
+                    "nota_afiliacion": nota_af.strip()
+                })
+                limpiar_cache()
+                st.success("✅ Estado de afiliación actualizado.")
+                time.sleep(1.2)
+                st.rerun()
+            except Exception as e:
+                st.error(f"Error guardando afiliación: {e}")
+
+    if not completados_af.empty:
+        with st.expander(f"✅ Ver Historial de Trabajadores Ya Afiliados ({len(completados_af)})"):
+            st.dataframe(
+                completados_af[[
+                    "ID_CAND", "ID_REQ", "NOMBRE_CANDIDATO", "CEDULA", "CIUDAD",
+                    "CLIENTE", "CARGO", "FECHA_INGRESO", "ESTADO_AFILIACION", "NOTAS_SEGUIMIENTO"
+                ]],
+                use_container_width=True,
+                hide_index=True
+            )
 
 def render_tab_admin():
     st.subheader("⚙️ Control de Usuarios, Auditoría y Respaldos (Gerencia / Admin)")
@@ -1220,6 +1418,8 @@ if "gestion_humana" in permisos:
     tabs_config.append(("👩‍💼 Gestión Humana (Bandeja Rápida)", render_tab_gestion_humana))
 if "contratacion" in permisos:
     tabs_config.append(("✍️ Contratación (Firma)", render_tab_contratacion))
+if "afiliaciones" in permisos:
+    tabs_config.append(("🏥 Afiliaciones (Seguridad Social)", render_tab_afiliaciones))
 if "admin" in permisos:
     tabs_config.append(("⚙️ Administración y Auditoría", render_tab_admin))
 
