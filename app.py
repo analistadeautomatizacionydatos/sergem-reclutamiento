@@ -82,18 +82,22 @@ st.markdown("""
 
     .kpi-card {
         background-color: #FFFFFF;
-        border-radius: 10px;
-        padding: 14px 16px;
+        border-radius: 10px 10px 4px 4px;
+        padding: 12px 16px;
         border: 1px solid #E2E8F0;
         border-left: 5px solid #D90429;
         box-shadow: 0 2px 5px rgba(0, 0, 0, 0.04);
-        margin-bottom: 8px;
+        margin-bottom: 4px;
     }
     .kpi-card.dark { border-left-color: #1E293B; }
     .kpi-card.amber { border-left-color: #F59E0B; }
     .kpi-card.emerald { border-left-color: #10B981; }
+    .kpi-card.active-kpi {
+        background-color: #FFF1F2;
+        border-color: #D90429;
+    }
     .kpi-title {
-        font-size: 0.74rem;
+        font-size: 0.72rem;
         font-weight: 700;
         text-transform: uppercase;
         color: #64748B !important;
@@ -107,7 +111,7 @@ st.markdown("""
         line-height: 1.1;
     }
     .kpi-sub {
-        font-size: 0.74rem;
+        font-size: 0.72rem;
         color: #64748B !important;
         margin-top: 3px;
     }
@@ -117,6 +121,7 @@ st.markdown("""
         border: 1px solid #E2E8F0;
         border-radius: 10px;
         padding: 10px 16px;
+        margin-top: 8px;
         margin-bottom: 14px;
         display: flex;
         flex-wrap: wrap;
@@ -309,7 +314,6 @@ NOVEDADES_JEFE_ZONA = [
     "Cupo cancelado por el cliente (Cerrar vacante)"
 ]
 
-# Catálogos estandarizados de Afiliaciones (basados en PENDIENTES.xlsx de Alejandro)
 EPS_MAESTRO = [
     "SURA", "SALUD TOTAL", "NUEVA EPS", "SANITAS", "SOS", "FAMISANAR",
     "COMPENSAR", "EMSSANAR", "COMFENALCO VALLE", "COOSALUD", "MUTUAL SER",
@@ -643,6 +647,8 @@ if "borrador_solicitud" not in st.session_state:
     st.session_state.borrador_solicitud = None
 if "ultimo_hist_visto" not in st.session_state:
     st.session_state.ultimo_hist_visto = None
+if "kpi_filtro_activo" not in st.session_state:
+    st.session_state.kpi_filtro_activo = "TODOS"
 
 if st.session_state.usuario_actual is None and "session" in st.query_params:
     usuario_recuperado = validar_token_sesion(st.query_params["session"], usuarios_activos)
@@ -754,6 +760,7 @@ with st.sidebar:
         st.session_state.req_seleccionado_gh = None
         st.session_state.borrador_solicitud = None
         st.session_state.ultimo_hist_visto = None
+        st.session_state.kpi_filtro_activo = "TODOS"
         if "session" in st.query_params:
             del st.query_params["session"]
         st.rerun()
@@ -778,7 +785,6 @@ with col_h_txt:
     </div>
     """, unsafe_allow_html=True)
 
-# Bandeja compacta de novedades recientes del día para el perfil
 notifs_perfil = filtrar_notificaciones_perfil(df_hist, user, df_req_global)
 if not notifs_perfil.empty:
     notifs_perfil = notifs_perfil.copy()
@@ -875,7 +881,10 @@ if not df_req.empty:
         return "— Pendiente —"
 
     df_req["PERSONAL_CUBIERTO"] = df_req.apply(construir_personal_cubierto, axis=1)
+    # PENDIENTES = Total cupos que faltan por ingresar a laborar
     df_req["PENDIENTES"] = (df_req["CANTIDAD"] - df_req["CONTRATADOS"]).clip(lower=0)
+    # PENDIENTES_GH = Cupos que aún le faltan a Gestión Humana por conseguir (descontando los que ya están en firma con Juan Camilo)
+    df_req["PENDIENTES_GH"] = (df_req["CANTIDAD"] - df_req["CONTRATADOS"] - df_req["EN_FIRMA"]).clip(lower=0)
     
     prioridades = df_req.apply(calcular_prioridad, axis=1)
     df_req["PRIORIDAD"] = [p[0] for p in prioridades]
@@ -885,39 +894,61 @@ if not df_req.empty:
     df_req["CATEGORIA_UNIFICADA"] = df_req.apply(clasificar_categoria_unificada, axis=1)
 
 # ==============================================================================
-# INDICADORES SUPERIORES (KPIs GENERALES + CATEGORÍAS UNIFICADAS)
+# INDICADORES SUPERIORES CLICABLES (KPIs SEPARADOS: GH vs. JUAN CAMILO)
 # ==============================================================================
 k1, k2, k3, k4 = st.columns(4)
 if not df_req.empty:
     vigentes = df_req[df_req["ESTADO"].isin(["Activa", "Contratación"])]
-    activas = df_req[df_req["ESTADO"] == "Activa"]
-    en_cont = df_req[df_req["ESTADO"] == "Contratación"]
     urgentes = vigentes[vigentes["ORDEN_PRIO"] <= 3]
-    cupos_pend = int(vigentes["PENDIENTES"].sum())
+    cupos_pend_gh = int(vigentes["PENDIENTES_GH"].sum())
+    personas_en_firma = int(vigentes["EN_FIRMA"].sum())
+    cupos_pend_total = int(vigentes["PENDIENTES"].sum())
 
-    cat_counts = vigentes.groupby("CATEGORIA_UNIFICADA")["PENDIENTES"].sum().to_dict()
+    cat_counts = vigentes.groupby("CATEGORIA_UNIFICADA")["PENDIENTES_GH"].sum().to_dict()
     pend_moto = int(cat_counts.get("🏍️ Moto", 0))
     pend_van = int(cat_counts.get("🚐 Van / Carry", 0))
     pend_carguero = int(cat_counts.get("🛺 Motocarguero", 0))
     pend_shopper = int(cat_counts.get("🛒 Shopper / Alistador", 0))
     pend_supernum = int(cat_counts.get("🚶 Supernumerario / Otros", 0))
 else:
-    activas, en_cont, urgentes, cupos_pend = [], [], [], 0
+    urgentes = []
+    cupos_pend_gh = personas_en_firma = cupos_pend_total = 0
     pend_moto = pend_van = pend_carguero = pend_shopper = pend_supernum = 0
 
+f_act = st.session_state.kpi_filtro_activo
+
 with k1:
-    st.markdown(f"""<div class="kpi-card"><div class="kpi-title">🚨 Urgentes / Vencidas</div><div class="kpi-value">{len(urgentes)}</div><div class="kpi-sub">Prioridad inmediata</div></div>""", unsafe_allow_html=True)
+    cls_k1 = "active-kpi" if f_act == "URGENTES" else ""
+    st.markdown(f"""<div class="kpi-card {cls_k1}"><div class="kpi-title">🚨 Urgentes / Vencidas</div><div class="kpi-value">{len(urgentes)}</div><div class="kpi-sub">Solicitudes prioridad inmediata</div></div>""", unsafe_allow_html=True)
+    if st.button("🔎 Filtrar Urgentes", key="btn_kpi_urg", use_container_width=True):
+        st.session_state.kpi_filtro_activo = "URGENTES"
+        st.rerun()
+
 with k2:
-    st.markdown(f"""<div class="kpi-card dark"><div class="kpi-title">📋 Solicitudes Activas</div><div class="kpi-value">{len(activas)}</div><div class="kpi-sub">En reclutamiento</div></div>""", unsafe_allow_html=True)
+    cls_k2 = "active-kpi" if f_act == "PEND_GH" else ""
+    st.markdown(f"""<div class="kpi-card dark {cls_k2}"><div class="kpi-title">🎯 Pendientes por Conseguir (GH)</div><div class="kpi-value">{cupos_pend_gh}</div><div class="kpi-sub">Cupos sin candidato aún</div></div>""", unsafe_allow_html=True)
+    if st.button("🔎 Filtrar Pendientes GH", key="btn_kpi_gh", use_container_width=True):
+        st.session_state.kpi_filtro_activo = "PEND_GH"
+        st.rerun()
+
 with k3:
-    st.markdown(f"""<div class="kpi-card amber"><div class="kpi-title">✍️ En Contratación</div><div class="kpi-value">{len(en_cont)}</div><div class="kpi-sub">Para firma de contrato</div></div>""", unsafe_allow_html=True)
+    cls_k3 = "active-kpi" if f_act == "EN_FIRMA" else ""
+    st.markdown(f"""<div class="kpi-card amber {cls_k3}"><div class="kpi-title">✍️ Por Firmar (Juan Camilo)</div><div class="kpi-value">{personas_en_firma}</div><div class="kpi-sub">Personas listas para contrato</div></div>""", unsafe_allow_html=True)
+    if st.button("🔎 Filtrar En Firma", key="btn_kpi_firma", use_container_width=True):
+        st.session_state.kpi_filtro_activo = "EN_FIRMA"
+        st.rerun()
+
 with k4:
-    st.markdown(f"""<div class="kpi-card emerald"><div class="kpi-title">👥 Total Cupos Pendientes</div><div class="kpi-value">{cupos_pend}</div><div class="kpi-sub">Personas por ingresar</div></div>""", unsafe_allow_html=True)
+    cls_k4 = "active-kpi" if f_act == "TODOS" else ""
+    st.markdown(f"""<div class="kpi-card emerald {cls_k4}"><div class="kpi-title">👥 Total Cupos por Ingresar</div><div class="kpi-value">{cupos_pend_total}</div><div class="kpi-sub">Pend. GH + En Firma</div></div>""", unsafe_allow_html=True)
+    if st.button("🔄 Ver Todas Abiertas", key="btn_kpi_all", use_container_width=True):
+        st.session_state.kpi_filtro_activo = "TODOS"
+        st.rerun()
 
 st.markdown(f"""
 <div class="veh-bar">
     <div style="font-size:0.8rem; font-weight:700; color:#475569; text-transform:uppercase;">
-        🚚 Cupos Pendientes:
+        🎯 Cupos Pendientes por Conseguir (GH):
     </div>
     <div style="display:flex; flex-wrap:wrap; gap:8px;">
         <div class="veh-item">🏍️ Moto <span class="veh-badge">{pend_moto}</span></div>
@@ -938,6 +969,15 @@ def render_tab_tablero():
     if df_req.empty:
         st.info("No tienes requerimientos registrados actualmente.")
         return
+
+    # Mostrar etiqueta si hay un filtro rápido de tarjeta KPI activo
+    if st.session_state.kpi_filtro_activo != "TODOS":
+        etiquetas_kpi = {
+            "URGENTES": "🚨 Mostrando solo solicitudes Urgentes / Vencidas",
+            "PEND_GH": "🎯 Mostrando solo vacantes con cupos Pendientes por Conseguir (GH)",
+            "EN_FIRMA": "✍️ Mostrando solo vacantes con personal En Firma de Contrato (Juan Camilo)"
+        }
+        st.info(f"**Filtro rápido activo:** {etiquetas_kpi.get(st.session_state.kpi_filtro_activo, '')} *(haz clic en '🔄 Ver Todas Abiertas' arriba para quitarlo)*.")
 
     if es_jefe_zona:
         col_f1, col_f2, col_f3 = st.columns(3)
@@ -968,12 +1008,20 @@ def render_tab_tablero():
         )
         df_vista = df_vista[mask]
 
+    # Aplicar filtro rápido de tarjeta KPI
+    if st.session_state.kpi_filtro_activo == "URGENTES":
+        df_vista = df_vista[(df_vista["ESTADO"].isin(["Activa", "Contratación"])) & (df_vista["ORDEN_PRIO"] <= 3)]
+    elif st.session_state.kpi_filtro_activo == "PEND_GH":
+        df_vista = df_vista[(df_vista["ESTADO"].isin(["Activa", "Contratación"])) & (df_vista["PENDIENTES_GH"] > 0)]
+    elif st.session_state.kpi_filtro_activo == "EN_FIRMA":
+        df_vista = df_vista[(df_vista["EN_FIRMA"] > 0) | (df_vista["ESTADO"] == "Contratación")]
+
     df_vista = df_vista.sort_values(by=["ORDEN_PRIO", "DIAS_PARA_INGRESO", "FECHA_SOLICITUD"], ascending=[True, True, True])
 
     cols_mostrar = [
         "PRIORIDAD", "ID_REQ", "FECHA_SOLICITUD", "FECHA_OBJETIVO", "ESTADO",
         "SOLICITANTE", "CIUDAD", "CLIENTE", "CARGO", "VEHICULO", "CONTRATO",
-        "CANTIDAD", "CONTRATADOS", "EN_FIRMA", "PENDIENTES", "PERSONAL_CUBIERTO",
+        "CANTIDAD", "CONTRATADOS", "EN_FIRMA", "PENDIENTES_GH", "PERSONAL_CUBIERTO",
         "ANALISTA_GH", "OBSERVACIONES"
     ]
     st.dataframe(
@@ -989,7 +1037,7 @@ def render_tab_tablero():
             "CANTIDAD": st.column_config.NumberColumn("Solic."),
             "CONTRATADOS": st.column_config.NumberColumn("Contr."),
             "EN_FIRMA": st.column_config.NumberColumn("Firma"),
-            "PENDIENTES": st.column_config.NumberColumn("Pend."),
+            "PENDIENTES_GH": st.column_config.NumberColumn("Pend. GH"),
             "PERSONAL_CUBIERTO": st.column_config.TextColumn("Avance / Persona(s) que Cubren el Cupo", width="large"),
         }
     )
@@ -1306,7 +1354,7 @@ def render_tab_gestion_humana():
                             {r_item['CIUDAD']} — {r_item['CLIENTE']}
                         </div>
                         <div style="font-size:0.8rem; color:#334155;">
-                            💼 {r_item['CARGO']} ({r_item['VEHICULO']}) · <b>{r_item['CONTRATADOS']}/{r_item['CANTIDAD']}</b> cubiertos
+                            💼 {r_item['CARGO']} ({r_item['VEHICULO']}) · Pend. GH: <b>{r_item['PENDIENTES_GH']}</b> | Firma: <b>{r_item['EN_FIRMA']}</b>
                         </div>
                         <div style="font-size:0.74rem; color:#64748B; margin-top:2px;">
                             👤 Jefe: {r_item['SOLICITANTE']} | 🎯 Ingreso: <b>{r_item['FECHA_OBJETIVO']}</b>
@@ -1338,7 +1386,7 @@ def render_tab_gestion_humana():
                 <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:8px; background:#F8FAFC; padding:10px; border-radius:8px; font-size:0.82rem;">
                     <div><span style="color:#64748B;">Solicitada:</span><br><b>{datos_actuales['FECHA_SOLICITUD']}</b></div>
                     <div><span style="color:#64748B;">Ingreso Plan:</span><br><b>{datos_actuales['FECHA_OBJETIVO']}</b></div>
-                    <div><span style="color:#64748B;">Avance Cupos:</span><br><b>{datos_actuales['CONTRATADOS']} de {datos_actuales['CANTIDAD']} (Pend: {datos_actuales['PENDIENTES']})</b></div>
+                    <div><span style="color:#64748B;">Cupos:</span><br><b>Pend. GH: {datos_actuales['PENDIENTES_GH']} | Firma: {datos_actuales['EN_FIRMA']} | Contr: {datos_actuales['CONTRATADOS']}</b></div>
                 </div>
                 <div style="margin-top:10px; font-size:0.85rem; color:#1E293B; background:#FFFBEB; padding:8px 12px; border-left:3px solid #F59E0B; border-radius:4px;">
                     <b>📝 Requisito ({datos_actuales['SOLICITANTE']}):</b> {datos_actuales['OBSERVACIONES']}
@@ -1643,9 +1691,6 @@ def render_tab_contratacion():
                 hide_index=True
             )
 
-# ==============================================================================
-# MÓDULO COMPLETO DE AFILIACIONES Y TRASLADOS (ALEJANDRO ORDÓÑEZ)
-# ==============================================================================
 def render_tab_afiliaciones():
     c_tit, c_btn_adres = st.columns([3.2, 1.3])
     with c_tit:
@@ -1656,9 +1701,6 @@ def render_tab_afiliaciones():
 
     sub_af, sub_tr = st.tabs(["📋 Afiliaciones de Ingresos", "🔄 Traslados EPS / AFP"])
 
-    # --------------------------------------------------------------------------
-    # SUB-PESTAÑA 1: AFILIACIONES DE PERSONAL NUEVO
-    # --------------------------------------------------------------------------
     with sub_af:
         contratados_df = pd.DataFrame()
         if not df_cand.empty:
@@ -1670,7 +1712,6 @@ def render_tab_afiliaciones():
                 on="ID_REQ",
                 how="left"
             )
-            # Cruzar con hoja Afiliaciones para saber qué ya diligenció Alejandro
             if not df_afil.empty:
                 afil_slim = df_afil[["ID_CAND", "ID_AFIL", "EPS", "ARL", "AFP", "CAJA", "ESTADO_TRAMITE", "DIGITADO_NOMINA", "NOVEDADES"]].copy()
                 contratados_df = contratados_df.merge(afil_slim, on="ID_CAND", how="left")
@@ -1721,7 +1762,6 @@ def render_tab_afiliaciones():
                 ciudad_trab = str(fila_af.get("CIUDAD", "")).strip()
                 caja_sugerida = sugerir_caja_por_ciudad(ciudad_trab)
 
-                # Mostrar cédula en bloque copiable para agilizar consulta en ADRES
                 st.info(f"📋 **Datos del ingreso:** `{fila_af['NOMBRE_CANDIDATO']}` · **CC:** `{fila_af['CEDULA'] or 'Sin cédula'}` · **Ciudad:** `{ciudad_trab}` · **Ingreso:** `{fila_af['FECHA_INGRESO']}`")
 
                 with st.form("form_gestion_afiliacion"):
@@ -1783,7 +1823,6 @@ def render_tab_afiliaciones():
         else:
             st.info("Aún no hay trabajadores marcados como Contratado (Ingresó) desde el módulo de Contratación.")
 
-        # Histórico completo de la hoja Afiliaciones
         st.divider()
         with st.expander(f"📚 Base Histórica de Afiliaciones ({len(df_afil)} registros)", expanded=False):
             if df_afil.empty:
@@ -1800,9 +1839,6 @@ def render_tab_afiliaciones():
                     ]
                 st.dataframe(df_af_v.iloc[::-1], use_container_width=True, hide_index=True)
 
-    # --------------------------------------------------------------------------
-    # SUB-PESTAÑA 2: TRASLADOS EPS / AFP
-    # --------------------------------------------------------------------------
     with sub_tr:
         st.markdown("#### 🔄 Control de Traslados de EPS / AFP")
         if not df_tras.empty:
