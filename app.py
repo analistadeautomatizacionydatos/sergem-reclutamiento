@@ -354,6 +354,7 @@ ESTADOS_CANDIDATO = [
     "Aprobado - Pasa a Contratación (Juan Camilo)",
     "Contratado (Ingresó)",
     "Desistido (Reportado por Jefe de Zona)",
+    "Vacante Cancelada - Pendiente Anular Carpeta",
     "Desistido - Documentos Anulados (Camilo)",
     "Desiste / No contesta",
     "Rechazado"
@@ -480,14 +481,15 @@ def cargar_datos():
         
     return df_req, df_cand, df_users, df_hist, df_afil, df_tras
 
-def enviar_post_apps_script(payload):
-    url = get_apps_script_url()
-    resp = requests.post(url, json=payload, timeout=25)
-    resp.raise_for_status()
-    res_json = resp.json()
-    if res_json.get("status") != "ok":
-        raise Exception(res_json.get("message", "Error guardando en Google Sheets"))
-    return res_json
+def enviar_post_apps_script(payload, mensaje_carga="⏳ Guardando cambios en el sistema, por favor espera..."):
+    with st.spinner(mensaje_carga):
+        url = get_apps_script_url()
+        resp = requests.post(url, json=payload, timeout=25)
+        resp.raise_for_status()
+        res_json = resp.json()
+        if res_json.get("status") != "ok":
+            raise Exception(res_json.get("message", "Error guardando en Google Sheets"))
+        return res_json
 
 def limpiar_cache():
     st.cache_data.clear()
@@ -585,7 +587,7 @@ def filtrar_notificaciones_perfil(df_hist, user_obj, df_req_all):
 
     if "contrataci" in rol_u:
         mask = df_otros["DETALLE"].astype(str).str.contains(
-            "Juan Camilo|Desistido|Contratación",
+            "Juan Camilo|Desistido|Contratación|Cancelada|Anular",
             case=False, na=False
         )
         return df_otros[mask]
@@ -753,7 +755,8 @@ with st.sidebar:
     """, unsafe_allow_html=True)
 
     if st.button("🔄 Sincronizar Datos", use_container_width=True):
-        limpiar_cache()
+        with st.spinner("Sincronizando base de datos..."):
+            limpiar_cache()
         st.rerun()
     if st.button("🚪 Cerrar Sesión", use_container_width=True):
         st.session_state.usuario_actual = None
@@ -825,6 +828,7 @@ if not df_req.empty:
         ])]
         df_c_des = df_cand[df_cand["ESTADO_CANDIDATO"].isin([
             "Desistido (Reportado por Jefe de Zona)",
+            "Vacante Cancelada - Pendiente Anular Carpeta",
             "Desistido - Documentos Anulados (Camilo)"
         ])]
 
@@ -871,7 +875,7 @@ if not df_req.empty:
         if rid in nombres_proceso_gh_map and nombres_proceso_gh_map[rid]:
             partes.append(nombres_proceso_gh_map[rid])
         if rid in nombres_desistidos_map and nombres_desistidos_map[rid]:
-            partes.append(f"⚠️ Desistió: {nombres_desistidos_map[rid]}")
+            partes.append(f"⚠️ Desistió/Cancelado: {nombres_desistidos_map[rid]}")
         if partes:
             return " | ".join(partes)
         if str(row.get("ESTADO", "")) == "Cerrada":
@@ -881,9 +885,7 @@ if not df_req.empty:
         return "— Pendiente —"
 
     df_req["PERSONAL_CUBIERTO"] = df_req.apply(construir_personal_cubierto, axis=1)
-    # PENDIENTES = Total cupos que faltan por ingresar a laborar
     df_req["PENDIENTES"] = (df_req["CANTIDAD"] - df_req["CONTRATADOS"]).clip(lower=0)
-    # PENDIENTES_GH = Cupos que aún le faltan a Gestión Humana por conseguir (descontando los que ya están en firma con Juan Camilo)
     df_req["PENDIENTES_GH"] = (df_req["CANTIDAD"] - df_req["CONTRATADOS"] - df_req["EN_FIRMA"]).clip(lower=0)
     
     prioridades = df_req.apply(calcular_prioridad, axis=1)
@@ -970,7 +972,6 @@ def render_tab_tablero():
         st.info("No tienes requerimientos registrados actualmente.")
         return
 
-    # Mostrar etiqueta si hay un filtro rápido de tarjeta KPI activo
     if st.session_state.kpi_filtro_activo != "TODOS":
         etiquetas_kpi = {
             "URGENTES": "🚨 Mostrando solo solicitudes Urgentes / Vencidas",
@@ -1008,7 +1009,6 @@ def render_tab_tablero():
         )
         df_vista = df_vista[mask]
 
-    # Aplicar filtro rápido de tarjeta KPI
     if st.session_state.kpi_filtro_activo == "URGENTES":
         df_vista = df_vista[(df_vista["ESTADO"].isin(["Activa", "Contratación"])) & (df_vista["ORDEN_PRIO"] <= 3)]
     elif st.session_state.kpi_filtro_activo == "PEND_GH":
@@ -1065,9 +1065,9 @@ def render_tab_tablero():
                             "id_req": req_c_sel,
                             "contrato": nuevo_contrato_sel,
                             "ultima_actualizacion": datetime.now().strftime("%Y-%m-%d %H:%M")
-                        })
+                        }, "⏳ Actualizando tipo de contrato...")
                         limpiar_cache()
-                        st.success(f"Contrato de {req_c_sel} actualizado a {nuevo_contrato_sel}.")
+                        st.success(f"✅ Contrato de {req_c_sel} actualizado a {nuevo_contrato_sel}.")
                         time.sleep(1)
                         st.rerun()
                     except Exception as e:
@@ -1096,6 +1096,7 @@ def render_tab_tablero():
                     (df_cand["ID_REQ"] == req_nov) &
                     (~df_cand["ESTADO_CANDIDATO"].isin([
                         "Desistido (Reportado por Jefe de Zona)",
+                        "Vacante Cancelada - Pendiente Anular Carpeta",
                         "Desistido - Documentos Anulados (Camilo)",
                         "Desiste / No contesta",
                         "Rechazado"
@@ -1137,7 +1138,7 @@ def render_tab_tablero():
                                 "estado_candidato": "Desistido (Reportado por Jefe de Zona)",
                                 "nota_extra": nota_completa,
                                 "reactivar_req": not es_cancelacion
-                            })
+                            }, "⏳ Registrando novedad y notificando a Contratación...")
 
                         enviar_post_apps_script({
                             "action": "update_requerimiento",
@@ -1146,7 +1147,7 @@ def render_tab_tablero():
                             "estado": nuevo_estado_req,
                             "observaciones": f"{obs_previa} | ⚠️ {nota_completa}",
                             "ultima_actualizacion": ahora
-                        })
+                        }, "⏳ Actualizando estado de la solicitud...")
 
                         limpiar_cache()
                         st.success(f"✅ Novedad registrada en **{req_nov}**. Contratación (Juan Camilo) y Gestión Humana ya pueden visualizar el estado.")
@@ -1198,7 +1199,7 @@ def render_tab_nueva_solicitud():
                     "action": "add_requerimiento",
                     "actor": user["nombre"],
                     "row": fila
-                })
+                }, "⏳ Radicando solicitud en el sistema, por favor espera...")
                 st.session_state.borrador_solicitud = None
                 limpiar_cache()
                 st.success(f"🎉 Solicitud **{nuevo_id}** enviada exitosamente a Gestión Humana.")
@@ -1424,9 +1425,9 @@ def render_tab_gestion_humana():
                                 "fecha_objetivo": nueva_fecha_obj.strftime("%Y-%m-%d"),
                                 "observaciones": obs_final,
                                 "ultima_actualizacion": ahora
-                            })
+                            }, "⏳ Guardando cambios de la vacante, por favor espera...")
                             limpiar_cache()
-                            st.success("Vacante actualizada.")
+                            st.success(f"✅ Vacante {req_sel_id} actualizada a '{nuevo_estado}'.")
                             time.sleep(1)
                             st.rerun()
                         except Exception as e:
@@ -1483,8 +1484,10 @@ def render_tab_gestion_humana():
                                         "fecha_ingreso": str(datos_actuales["FECHA_OBJETIVO"]) if pasar_a_cont else "",
                                         "nota_extra": f"[{user['nombre']}] {nota_c_avance.strip()}" if nota_c_avance.strip() else "",
                                         "pasar_req_a_contratacion": pasar_a_cont
-                                    })
+                                    }, f"⏳ Actualizando etapa de {c_row['NOMBRE_CANDIDATO']}...")
                                     limpiar_cache()
+                                    st.success(f"✅ Etapa de {c_row['NOMBRE_CANDIDATO']} actualizada.")
+                                    time.sleep(0.8)
                                     st.rerun()
             else:
                 st.info("Aún no hay candidatos postulados para esta vacante. Registra el primero abajo:")
@@ -1526,7 +1529,7 @@ def render_tab_gestion_humana():
                                         nom_cand, ced_cand, tel_cand, placa_cand,
                                         est_cand, fec_ing.strftime("%Y-%m-%d"), user["nombre"], notas_c, ""
                                     ]
-                                })
+                                }, f"⏳ Guardando candidato {nom_cand}...")
                                 enviar_post_apps_script({
                                     "action": "update_requerimiento",
                                     "actor": user["nombre"],
@@ -1535,9 +1538,9 @@ def render_tab_gestion_humana():
                                     "estado": "Contratación" if pasar_cont else datos_actuales["ESTADO"],
                                     "observaciones": str(datos_actuales["OBSERVACIONES"]),
                                     "ultima_actualizacion": datetime.now().strftime("%Y-%m-%d %H:%M")
-                                })
+                                }, "⏳ Sincronizando estado de la vacante...")
                                 limpiar_cache()
-                                st.success(f"Candidato {nom_cand} registrado.")
+                                st.success(f"✅ Candidato {nom_cand} registrado.")
                                 time.sleep(1)
                                 st.rerun()
                             except Exception as e:
@@ -1545,37 +1548,49 @@ def render_tab_gestion_humana():
 
 def render_tab_contratacion():
     st.subheader("✍️ Gestión de Contratación y Documentación (Juan Camilo Berrío)")
-    st.caption("Control de firmas de contrato, ingresos y anulación documental por desistimiento.")
+    st.caption("Control de firmas de contrato, ingresos y anulación documental por desistimiento o cancelación.")
 
     if df_cand.empty:
         st.info("No hay candidatos en proceso de contratación.")
         return
 
-    desistidos_pendientes = df_cand[
-        df_cand["ESTADO_CANDIDATO"] == "Desistido (Reportado por Jefe de Zona)"
-    ].copy()
+    # Cruzar candidatos con el estado actual de su REQ para detectar vacantes canceladas o cerradas
+    df_cand_req = df_cand.merge(
+        df_req_global[["ID_REQ", "CIUDAD", "CLIENTE", "CARGO", "VEHICULO", "CONTRATO", "SOLICITANTE", "ESTADO"]],
+        on="ID_REQ",
+        how="left"
+    )
+
+    # 1. ALERTA DOCUMENTAL: Desistidos por Jefe de Zona O Vacante Cancelada (incluye REQ-0618 Mateo Osorio)
+    mask_alerta = (
+        df_cand_req["ESTADO_CANDIDATO"].isin([
+            "Desistido (Reportado por Jefe de Zona)",
+            "Vacante Cancelada - Pendiente Anular Carpeta"
+        ]) |
+        (
+            (df_cand_req["ESTADO_CANDIDATO"] == "Aprobado - Pasa a Contratación (Juan Camilo)") &
+            (df_cand_req["ESTADO"] == "Cancelada")
+        )
+    )
+    desistidos_pendientes = df_cand_req[mask_alerta].copy()
 
     if not desistidos_pendientes.empty:
-        desistidos_pendientes = desistidos_pendientes.merge(
-            df_req_global[["ID_REQ", "CIUDAD", "CLIENTE", "CARGO", "SOLICITANTE"]],
-            on="ID_REQ",
-            how="left"
-        )
-        st.error(f"🚨 **ATENCIÓN DOCUMENTAL:** Hay **{len(desistidos_pendientes)} candidato(s)** reportado(s) como desistidos. Por favor anula/archiva su carpeta de contrato y confirma abajo:")
+        st.error(f"🚨 **ATENCIÓN DOCUMENTAL:** Hay **{len(desistidos_pendientes)} candidato(s)** por desistimiento o vacante cancelada. Por favor anula/archiva su carpeta de contrato y confirma abajo:")
         st.dataframe(
             desistidos_pendientes[[
                 "ID_CAND", "ID_REQ", "NOMBRE_CANDIDATO", "CEDULA",
-                "CIUDAD", "CLIENTE", "SOLICITANTE", "NOTAS_SEGUIMIENTO"
+                "CIUDAD", "CLIENTE", "SOLICITANTE", "ESTADO", "NOTAS_SEGUIMIENTO"
             ]],
             use_container_width=True,
-            hide_index=True
+            hide_index=True,
+            column_config={"ESTADO": st.column_config.TextColumn("Estado Vacante")}
         )
 
         c_des1, c_des2 = st.columns([2.2, 1])
         cand_anular = c_des1.selectbox(
             "Seleccione candidato para confirmar anulación/archivo de carpeta:",
             options=desistidos_pendientes["ID_CAND"].tolist(),
-            format_func=lambda x: f"{x} - {desistidos_pendientes.loc[desistidos_pendientes['ID_CAND']==x, 'NOMBRE_CANDIDATO'].values[0]} ({desistidos_pendientes.loc[desistidos_pendientes['ID_CAND']==x, 'CLIENTE'].values[0]})",
+            format_func=lambda x: f"{x} - {desistidos_pendientes.loc[desistidos_pendientes['ID_CAND']==x, 'NOMBRE_CANDIDATO'].values[0]} ({desistidos_pendientes.loc[desistidos_pendientes['ID_CAND']==x, 'CLIENTE'].values[0]} - {desistidos_pendientes.loc[desistidos_pendientes['ID_CAND']==x, 'ESTADO'].values[0]})",
             key="sel_cand_anular"
         )
         c_des2.write("")
@@ -1590,7 +1605,7 @@ def render_tab_contratacion():
                     "id_req": id_req_des,
                     "estado_candidato": "Desistido - Documentos Anulados (Camilo)",
                     "nota_extra": f"Carpeta anulada/archivada por {user['nombre']} el {date.today()}"
-                })
+                }, "⏳ Registrando anulación documental...")
                 limpiar_cache()
                 st.success("✅ Anulación documental registrada en la traza.")
                 time.sleep(1.2)
@@ -1599,20 +1614,16 @@ def render_tab_contratacion():
                 st.error(f"Error registrando anulación: {e}")
         st.divider()
 
+    # 2. PERSONAL LISTO PARA FIRMA (Excluye vacantes ya canceladas)
     st.markdown("#### 📋 Personal Listo para Firma de Contrato")
-    en_proceso_firma = df_cand[
-        df_cand["ESTADO_CANDIDATO"] == "Aprobado - Pasa a Contratación (Juan Camilo)"
+    en_proceso_firma = df_cand_req[
+        (df_cand_req["ESTADO_CANDIDATO"] == "Aprobado - Pasa a Contratación (Juan Camilo)") &
+        (df_cand_req["ESTADO"] != "Cancelada")
     ].copy()
     
     if en_proceso_firma.empty:
         st.success("🎉 ¡Al día! No hay candidatos pendientes por firma de contrato en este momento.")
     else:
-        en_proceso_firma = en_proceso_firma.merge(
-            df_req_global[["ID_REQ", "CIUDAD", "CLIENTE", "CARGO", "VEHICULO", "CONTRATO", "SOLICITANTE"]],
-            on="ID_REQ",
-            how="left"
-        )
-        
         st.dataframe(
             en_proceso_firma[[
                 "ID_CAND", "ID_REQ", "NOMBRE_CANDIDATO", "CEDULA", "TELEFONO",
@@ -1652,7 +1663,7 @@ def render_tab_contratacion():
                     "pasar_req_a_contratacion": False,
                     "reactivar_req": reactivar_vacante,
                     "cerrar_req": cerrar_automatico
-                })
+                }, "⏳ Confirmando estado de contratación...")
                 
                 if cerrar_automatico:
                     st.toast(f"¡Todos los cupos de {id_req_asociado} fueron cubiertos! Solicitud marcada como CERRADA.")
@@ -1660,27 +1671,23 @@ def render_tab_contratacion():
                     st.toast("Trabajador contratado. Ya aparece en la bandeja de Afiliaciones (Alejandro Ordóñez).")
                     
                 limpiar_cache()
-                st.success("Estado actualizado correctamente.")
+                st.success("✅ Estado actualizado correctamente.")
                 time.sleep(1.5)
                 st.rerun()
             except Exception as e:
                 st.error(f"Error confirmando contratación: {e}")
 
     st.divider()
-    traza_camilo = df_cand[
-        df_cand["ESTADO_CANDIDATO"].isin([
+    traza_camilo = df_cand_req[
+        df_cand_req["ESTADO_CANDIDATO"].isin([
             "Contratado (Ingresó)",
             "Desistido - Documentos Anulados (Camilo)",
-            "Desistido (Reportado por Jefe de Zona)"
+            "Desistido (Reportado por Jefe de Zona)",
+            "Vacante Cancelada - Pendiente Anular Carpeta"
         ])
     ].copy()
 
     if not traza_camilo.empty:
-        traza_camilo = traza_camilo.merge(
-            df_req_global[["ID_REQ", "CIUDAD", "CLIENTE", "CARGO", "SOLICITANTE"]],
-            on="ID_REQ",
-            how="left"
-        )
         with st.expander(f"🗂️ Traza Histórica de Contratación y Desistimientos ({len(traza_camilo)} registros)", expanded=False):
             st.dataframe(
                 traza_camilo[[
@@ -1813,7 +1820,7 @@ def render_tab_afiliaciones():
                                 "estado_tramite": est_tr_sel,
                                 "digitado_nomina": dig_sel,
                                 "novedades": nov_af.strip()
-                            })
+                            }, "⏳ Guardando datos de afiliación...")
                             limpiar_cache()
                             st.success(f"✅ Afiliación de {fila_af['NOMBRE_CANDIDATO']} guardada correctamente.")
                             time.sleep(1.2)
@@ -1872,9 +1879,9 @@ def render_tab_afiliaciones():
                                         t_actual, t_dest, t_efec.strftime("%Y-%m-%d"),
                                         "En trámite", t_obs.strip()
                                     ]
-                                })
+                                }, "⏳ Guardando traslado...")
                                 limpiar_cache()
-                                st.success(f"Traslado {id_t} registrado.")
+                                st.success(f"✅ Traslado {id_t} registrado.")
                                 time.sleep(1)
                                 st.rerun()
                             except Exception as e:
@@ -1903,9 +1910,9 @@ def render_tab_afiliaciones():
                                 "estado": et_est,
                                 "fecha_efectiva": et_fec.strftime("%Y-%m-%d"),
                                 "observaciones": et_obs.strip()
-                            })
+                            }, "⏳ Actualizando traslado...")
                             limpiar_cache()
-                            st.success("Traslado actualizado.")
+                            st.success("✅ Traslado actualizado.")
                             time.sleep(1)
                             st.rerun()
 
@@ -1970,9 +1977,9 @@ def render_tab_admin():
                                 "action": "add_usuario",
                                 "actor": user["nombre"],
                                 "row": [u_login, u_nombre, u_rol, u_pin, u_reg, u_act]
-                            })
+                            }, "⏳ Creando usuario...")
                             limpiar_cache()
-                            st.success(f"Usuario **{u_login}** creado exitosamente.")
+                            st.success(f"✅ Usuario **{u_login}** creado exitosamente.")
                             time.sleep(1)
                             st.rerun()
                         except Exception as e:
@@ -2004,9 +2011,9 @@ def render_tab_admin():
                                 "pin": e_pin,
                                 "regional": e_reg,
                                 "activo": e_act
-                            })
+                            }, "⏳ Actualizando usuario...")
                             limpiar_cache()
-                            st.success(f"Usuario **{u_sel_edit}** actualizado.")
+                            st.success(f"✅ Usuario **{u_sel_edit}** actualizado.")
                             time.sleep(1)
                             st.rerun()
                         except Exception as e:
