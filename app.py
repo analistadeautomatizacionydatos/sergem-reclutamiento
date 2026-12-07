@@ -1540,8 +1540,8 @@ def render_tab_gestion_humana():
                     notas_c = st.text_input("Notas rápidas (Ej: Enviado a jefe de zona, papeles completos)")
                     
                     if st.form_submit_button("💾 Guardar Candidato", type="primary", use_container_width=True):
-                        if not nom_cand:
-                            st.error("El nombre del candidato es obligatorio.")
+                        if not nom_cand or not ced_cand:
+    st.error("El nombre y la cédula del candidato son obligatorios.")
                         else:
                             try:
                                 id_c = generar_nuevo_id(df_cand, "CAN", "ID_CAND")
