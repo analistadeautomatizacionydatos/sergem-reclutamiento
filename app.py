@@ -31,13 +31,11 @@ st.markdown("""
         color: #1E293B !important;
     }
 
-    /* Evitar atenuación o destello blanco durante sincronizaciones en segundo plano */
     [data-stale="true"] {
         opacity: 1 !important;
         transition: none !important;
     }
 
-    /* Ocultar menús, pie de página, botones de GitHub, Share, Fork y Manage App */
     #MainMenu {display: none !important; visibility: hidden !important;}
     footer {display: none !important; visibility: hidden !important;}
     [data-testid="stToolbarActions"] {display: none !important; visibility: hidden !important;}
@@ -264,7 +262,6 @@ VEHICULOS_MAESTRO = [
     "N/A"
 ]
 
-# Categorías unificadas: exactamente las mismas que aparecen en los KPIs superiores
 CATEGORIAS_UNIFICADAS = [
     "🏍️ Moto",
     "🚐 Van / Carry",
@@ -312,6 +309,37 @@ NOVEDADES_JEFE_ZONA = [
     "Cupo cancelado por el cliente (Cerrar vacante)"
 ]
 
+# Catálogos estandarizados de Afiliaciones (basados en PENDIENTES.xlsx de Alejandro)
+EPS_MAESTRO = [
+    "SURA", "SALUD TOTAL", "NUEVA EPS", "SANITAS", "SOS", "FAMISANAR",
+    "COMPENSAR", "EMSSANAR", "COMFENALCO VALLE", "COOSALUD", "MUTUAL SER",
+    "CAJACOPI", "SAVIA SALUD", "ALIANSALUD", "OTRA"
+]
+
+ARL_MAESTRO = ["SURA", "POSITIVA", "COLMENA", "BOLIVAR", "OTRA"]
+
+AFP_MAESTRO = ["PORVENIR", "PROTECCION", "COLPENSIONES", "COLFONDOS", "N/A"]
+
+CAJAS_MAESTRO = [
+    "COMFANDI", "COMPENSAR", "COMFAMA", "COMFENALCO QUINDIO",
+    "COMFAMILIAR RISARALDA", "COMFAMILIARES CALDAS", "COMFAMILIAR ATLANTICO",
+    "COMFENALCO CARTAGENA", "COMFENALCO SANTANDER", "COMFENALCO TOLIMA",
+    "COMFACAUCA", "COMFAMILIAR HUILA", "COMFAMILIAR NARIÑO", "COFREM",
+    "CAJACOPI", "COMFANORTE", "COMFAMILIAR MAGDALENA", "OTRA"
+]
+
+ESTADOS_AFILIACION_ALEJO = [
+    "🟨 Solicitud enviada (espera radicado)",
+    "🟦 Pendiente radicar con mensajero",
+    "🟥 Pendiente por archivar",
+    "🟩 OK / Afiliado"
+]
+
+DIGITADO_NOMINA_OPCIONES = [
+    "NO",
+    "SI (DIGI - Helisa/Siigo)"
+]
+
 ROLES_SISTEMA = ["Jefe de Zona", "Gestión Humana", "Contratación", "Afiliaciones", "Gerencia", "Administrador"]
 ESTADOS_REQ = ["Activa", "Contratación", "En pausa", "Cancelada", "Cerrada"]
 ESTADOS_CANDIDATO = [
@@ -340,10 +368,21 @@ COLS_CAND = [
     "ANALISTA", "NOTAS_SEGUIMIENTO", "ESTADO_AFILIACION"
 ]
 
+COLS_AFIL = [
+    "ID_AFIL", "ID_CAND", "ID_REQ", "CC", "FECHA_INGRESO", "CIUDAD",
+    "NOMBRE", "EPS", "ARL", "AFP", "CAJA", "ESTADO_TRAMITE",
+    "DIGITADO_NOMINA", "NOVEDADES", "ULTIMA_ACTUALIZACION"
+]
+
+COLS_TRAS = [
+    "ID_TRAS", "FECHA_SOLICITUD", "NOMBRE", "CC", "EPS_ACTUAL",
+    "EPS_TRASLADO", "FECHA_EFECTIVA", "ESTADO", "OBSERVACIONES"
+]
+
 COLS_HIST = ["FECHA_HORA", "USUARIO", "MODULO", "ID_REGISTRO", "ACCION", "DETALLE"]
 
 # ==============================================================================
-# CONEXIÓN A GOOGLE APPS SCRIPT, SEGURIDAD DE SESIÓN Y NOTIFICACIONES
+# CONEXIÓN A GOOGLE APPS SCRIPT, SEGURIDAD DE SESIÓN Y UTILIDADES
 # ==============================================================================
 def get_apps_script_url():
     return st.secrets["APPS_SCRIPT_URL"]
@@ -367,6 +406,42 @@ def validar_token_sesion(token_str, usuarios_dict):
 def limpiar_col_fecha(serie):
     return pd.to_datetime(serie, errors="coerce").dt.strftime("%Y-%m-%d").fillna("")
 
+def sugerir_caja_por_ciudad(ciudad_str):
+    c = str(ciudad_str).strip().lower()
+    if any(x in c for x in ["cali", "palmira", "jamund", "tulu", "buga", "zarzal", "roldanillo", "cartago", "caicedonia", "yumbo", "cerrito"]):
+        return "COMFANDI"
+    if any(x in c for x in ["bogot", "chía", "chia", "soacha", "girardot", "ricaurte"]):
+        return "COMPENSAR"
+    if any(x in c for x in ["medell", "rionegro", "itag", "bello", "ceja", "envigado", "sabaneta"]):
+        return "COMFAMA"
+    if any(x in c for x in ["armenia", "calarc", "tebaida", "circasia"]):
+        return "COMFENALCO QUINDIO"
+    if any(x in c for x in ["pereira", "dosquebradas"]):
+        return "COMFAMILIAR RISARALDA"
+    if "manizales" in c:
+        return "COMFAMILIARES CALDAS"
+    if "barranquilla" in c:
+        return "COMFAMILIAR ATLANTICO"
+    if "cartagena" in c:
+        return "COMFENALCO CARTAGENA"
+    if any(x in c for x in ["bucaramanga", "barrancabermeja"]):
+        return "COMFENALCO SANTANDER"
+    if "ibagu" in c:
+        return "COMFENALCO TOLIMA"
+    if "popay" in c:
+        return "COMFACAUCA"
+    if "neiva" in c:
+        return "COMFAMILIAR HUILA"
+    if "pasto" in c:
+        return "COMFAMILIAR NARIÑO"
+    if "villavicencio" in c:
+        return "COFREM"
+    if any(x in c for x in ["cúcuta", "cucuta", "pamplona"]):
+        return "COMFANORTE"
+    if "santa marta" in c:
+        return "COMFAMILIAR MAGDALENA"
+    return "COMFANDI"
+
 @st.cache_data(ttl=20)
 def cargar_datos():
     url = get_apps_script_url()
@@ -377,15 +452,12 @@ def cargar_datos():
     if data.get("status") != "ok":
         raise Exception(data.get("message", "Error desconocido en Apps Script"))
         
-    data_req = data.get("requerimientos", [])
-    data_cand = data.get("candidatos", [])
-    data_users = data.get("usuarios", [])
-    data_hist = data.get("historial", [])
-    
-    df_req = pd.DataFrame(data_req) if data_req else pd.DataFrame(columns=COLS_REQ)
-    df_cand = pd.DataFrame(data_cand) if data_cand else pd.DataFrame(columns=COLS_CAND)
-    df_users = pd.DataFrame(data_users) if data_users else pd.DataFrame()
-    df_hist = pd.DataFrame(data_hist) if data_hist else pd.DataFrame(columns=COLS_HIST)
+    df_req = pd.DataFrame(data.get("requerimientos", [])) if data.get("requerimientos") else pd.DataFrame(columns=COLS_REQ)
+    df_cand = pd.DataFrame(data.get("candidatos", [])) if data.get("candidatos") else pd.DataFrame(columns=COLS_CAND)
+    df_users = pd.DataFrame(data.get("usuarios", [])) if data.get("usuarios") else pd.DataFrame()
+    df_hist = pd.DataFrame(data.get("historial", [])) if data.get("historial") else pd.DataFrame(columns=COLS_HIST)
+    df_afil = pd.DataFrame(data.get("afiliaciones", [])) if data.get("afiliaciones") else pd.DataFrame(columns=COLS_AFIL)
+    df_tras = pd.DataFrame(data.get("traslados", [])) if data.get("traslados") else pd.DataFrame(columns=COLS_TRAS)
     
     if not df_req.empty:
         df_req["CANTIDAD"] = pd.to_numeric(df_req["CANTIDAD"], errors="coerce").fillna(1).astype(int)
@@ -396,8 +468,13 @@ def cargar_datos():
         df_cand["FECHA_INGRESO"] = limpiar_col_fecha(df_cand["FECHA_INGRESO"])
         if "ESTADO_AFILIACION" not in df_cand.columns:
             df_cand["ESTADO_AFILIACION"] = ""
+    if not df_afil.empty:
+        df_afil["FECHA_INGRESO"] = limpiar_col_fecha(df_afil["FECHA_INGRESO"])
+    if not df_tras.empty:
+        df_tras["FECHA_SOLICITUD"] = limpiar_col_fecha(df_tras["FECHA_SOLICITUD"])
+        df_tras["FECHA_EFECTIVA"] = limpiar_col_fecha(df_tras["FECHA_EFECTIVA"])
         
-    return df_req, df_cand, df_users, df_hist
+    return df_req, df_cand, df_users, df_hist, df_afil, df_tras
 
 def enviar_post_apps_script(payload):
     url = get_apps_script_url()
@@ -448,7 +525,6 @@ def calcular_prioridad(row):
         return f"🟢 A TIEMPO ({dias_restantes}d)", 5, dias_restantes, "atiempo"
 
 def clasificar_categoria_unificada(row):
-    """Clasifica cada vacante en las 5 categorías exactas de los KPIs y filtros."""
     v = str(row.get("VEHICULO", "")).lower()
     c = str(row.get("CARGO", "")).lower()
     if "moto eléctrica" in v or "moto electrica" in v or "moto" == v.strip() or ("moto" in v and "carguero" not in v):
@@ -536,7 +612,7 @@ def filtrar_notificaciones_perfil(df_hist, user_obj, df_req_all):
 # CARGA INICIAL Y RESTAURACIÓN AUTOMÁTICA DE SESIÓN AL REFRESCAR (F5)
 # ==============================================================================
 try:
-    df_req_global, df_cand, df_users, df_hist = cargar_datos()
+    df_req_global, df_cand, df_users, df_hist, df_afil, df_tras = cargar_datos()
 except Exception as e:
     st.error(f"No se pudo conectar con Google Sheets. Verifica APPS_SCRIPT_URL: {e}")
     st.stop()
@@ -625,9 +701,8 @@ puede_editar_contrato = (
 
 @st.fragment(run_every="25s")
 def vigilar_actualizaciones_silenciosas():
-    """Consulta en segundo plano sin redibujar la interfaz; solo refresca si hay cambios nuevos."""
     try:
-        df_r_bg, _, _, df_h_bg = cargar_datos()
+        df_r_bg, _, _, df_h_bg, _, _ = cargar_datos()
         notifs_bg = filtrar_notificaciones_perfil(df_h_bg, user, df_r_bg)
         if not notifs_bg.empty:
             notifs_bg = notifs_bg.copy()
@@ -1568,84 +1643,235 @@ def render_tab_contratacion():
                 hide_index=True
             )
 
+# ==============================================================================
+# MÓDULO COMPLETO DE AFILIACIONES Y TRASLADOS (ALEJANDRO ORDÓÑEZ)
+# ==============================================================================
 def render_tab_afiliaciones():
-    st.subheader("🏥 Control de Afiliaciones a Seguridad Social (Alejandro Ordóñez)")
-    st.caption("Trabajadores que ya firmaron contrato y requieren afiliación a ARL, EPS, Pensión y Caja de Compensación.")
+    c_tit, c_btn_adres = st.columns([3.2, 1.3])
+    with c_tit:
+        st.subheader("🏥 Gestión de Afiliaciones y Seguridad Social (Alejandro Ordóñez)")
+        st.caption("Control de EPS, ARL, AFP, Caja de Compensación, digitación en Helisa/Siigo y Traslados.")
+    with c_btn_adres:
+        st.link_button("🔎 Abrir Portal ADRES (Consultar EPS)", "https://www.adres.gov.co/consulte-su-eps", use_container_width=True)
 
-    if df_cand.empty:
-        st.info("No hay trabajadores contratados registrados aún.")
-        return
+    sub_af, sub_tr = st.tabs(["📋 Afiliaciones de Ingresos", "🔄 Traslados EPS / AFP"])
 
-    contratados_df = df_cand[df_cand["ESTADO_CANDIDATO"] == "Contratado (Ingresó)"].copy()
-    if contratados_df.empty:
-        st.info("Aún no hay trabajadores contratados pendientes de afiliación.")
-        return
+    # --------------------------------------------------------------------------
+    # SUB-PESTAÑA 1: AFILIACIONES DE PERSONAL NUEVO
+    # --------------------------------------------------------------------------
+    with sub_af:
+        contratados_df = pd.DataFrame()
+        if not df_cand.empty:
+            contratados_df = df_cand[df_cand["ESTADO_CANDIDATO"] == "Contratado (Ingresó)"].copy()
 
-    contratados_df["ESTADO_AFILIACION"] = contratados_df["ESTADO_AFILIACION"].replace("", "Pendiente Afiliación").fillna("Pendiente Afiliación")
-    contratados_df = contratados_df.merge(
-        df_req_global[["ID_REQ", "CIUDAD", "CLIENTE", "CARGO", "VEHICULO", "CONTRATO", "SOLICITANTE"]],
-        on="ID_REQ",
-        how="left"
-    )
-
-    pendientes_af = contratados_df[contratados_df["ESTADO_AFILIACION"] != "Afiliado Completo"]
-    completados_af = contratados_df[contratados_df["ESTADO_AFILIACION"] == "Afiliado Completo"]
-
-    ca1, ca2 = st.columns(2)
-    ca1.metric("⏳ Pendientes por Afiliar", len(pendientes_af))
-    ca2.metric("✅ Afiliados Completos", len(completados_af))
-
-    st.markdown("#### ⏳ Bandeja de Pendientes de Afiliación")
-    if pendientes_af.empty:
-        st.success("🎉 ¡Excelente! Todos los trabajadores contratados ya tienen su afiliación completa.")
-    else:
-        st.dataframe(
-            pendientes_af[[
-                "ID_CAND", "ID_REQ", "NOMBRE_CANDIDATO", "CEDULA", "TELEFONO",
-                "CIUDAD", "CLIENTE", "CARGO", "CONTRATO", "FECHA_INGRESO", "ESTADO_AFILIACION", "NOTAS_SEGUIMIENTO"
-            ]],
-            use_container_width=True,
-            hide_index=True
-        )
-
-        st.divider()
-        st.markdown("#### Registrar Avance / Completar Afiliación")
-        col_af1, col_af2, col_af3 = st.columns([2, 1.2, 1.8])
-        cand_af_sel = col_af1.selectbox(
-            "Seleccione trabajador:",
-            options=pendientes_af["ID_CAND"].tolist(),
-            format_func=lambda x: f"{x} - {pendientes_af.loc[pendientes_af['ID_CAND']==x, 'NOMBRE_CANDIDATO'].values[0]} (CC: {pendientes_af.loc[pendientes_af['ID_CAND']==x, 'CEDULA'].values[0]})",
-            key="sel_cand_af"
-        )
-        nuevo_est_af = col_af2.selectbox("Estado Afiliación", ["Afiliado Completo", "En trámite (ARL lista / Pend. EPS-Caja)", "Novedad en documentos"], key="sel_est_af")
-        nota_af = col_af3.text_input("Soporte / Novedad (Ej: ARL Sura + EPS Sanitas radicadas)", placeholder="Radicado o detalle...", key="txt_nota_af")
-
-        if st.button("💾 Guardar Estado de Afiliación", type="primary", key="btn_save_af"):
-            try:
-                enviar_post_apps_script({
-                    "action": "update_afiliacion",
-                    "actor": user["nombre"],
-                    "id_cand": cand_af_sel,
-                    "estado_afiliacion": nuevo_est_af,
-                    "nota_afiliacion": nota_af.strip()
-                })
-                limpiar_cache()
-                st.success("✅ Estado de afiliación actualizado.")
-                time.sleep(1.2)
-                st.rerun()
-            except Exception as e:
-                st.error(f"Error guardando afiliación: {e}")
-
-    if not completados_af.empty:
-        with st.expander(f"✅ Ver Historial de Trabajadores Ya Afiliados ({len(completados_af)})"):
-            st.dataframe(
-                completados_af[[
-                    "ID_CAND", "ID_REQ", "NOMBRE_CANDIDATO", "CEDULA", "CIUDAD",
-                    "CLIENTE", "CARGO", "FECHA_INGRESO", "ESTADO_AFILIACION", "NOTAS_SEGUIMIENTO"
-                ]],
-                use_container_width=True,
-                hide_index=True
+        if not contratados_df.empty:
+            contratados_df = contratados_df.merge(
+                df_req_global[["ID_REQ", "CIUDAD", "CLIENTE", "CARGO", "CONTRATO"]],
+                on="ID_REQ",
+                how="left"
             )
+            # Cruzar con hoja Afiliaciones para saber qué ya diligenció Alejandro
+            if not df_afil.empty:
+                afil_slim = df_afil[["ID_CAND", "ID_AFIL", "EPS", "ARL", "AFP", "CAJA", "ESTADO_TRAMITE", "DIGITADO_NOMINA", "NOVEDADES"]].copy()
+                contratados_df = contratados_df.merge(afil_slim, on="ID_CAND", how="left")
+            else:
+                for col_e in ["ID_AFIL", "EPS", "ARL", "AFP", "CAJA", "ESTADO_TRAMITE", "DIGITADO_NOMINA", "NOVEDADES"]:
+                    contratados_df[col_e] = ""
+
+            contratados_df["ESTADO_TRAMITE"] = contratados_df["ESTADO_TRAMITE"].replace("", "⏳ Pendiente Iniciar").fillna("⏳ Pendiente Iniciar")
+            contratados_df["DIGITADO_NOMINA"] = contratados_df["DIGITADO_NOMINA"].replace("", "NO").fillna("NO")
+
+            pendientes_af = contratados_df[
+                (contratados_df["ESTADO_TRAMITE"] != "🟩 OK / Afiliado") |
+                (contratados_df["DIGITADO_NOMINA"] == "NO")
+            ]
+            completados_af = contratados_df[
+                (contratados_df["ESTADO_TRAMITE"] == "🟩 OK / Afiliado") &
+                (contratados_df["DIGITADO_NOMINA"] != "NO")
+            ]
+
+            ca1, ca2, ca3 = st.columns(3)
+            ca1.metric("⏳ Pendientes (Afiliar o Digitar)", len(pendientes_af))
+            ca2.metric("✅ Afiliados y Digitados (OK)", len(completados_af))
+            ca3.metric("📚 Total Registros en Hoja Afiliaciones", len(df_afil))
+
+            st.markdown("#### ⏳ Bandeja de Pendientes (Recibidos de Contratación)")
+            if pendientes_af.empty:
+                st.success("🎉 ¡Al día! Todos los trabajadores contratados están afiliados y digitados en nómina.")
+            else:
+                st.dataframe(
+                    pendientes_af[[
+                        "ID_CAND", "CEDULA", "NOMBRE_CANDIDATO", "CIUDAD", "FECHA_INGRESO",
+                        "EPS", "ARL", "AFP", "CAJA", "ESTADO_TRAMITE", "DIGITADO_NOMINA", "NOVEDADES"
+                    ]],
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                st.divider()
+                st.markdown("#### ✏️ Diligenciar / Actualizar Afiliación del Colaborador")
+                cand_af_sel = st.selectbox(
+                    "Seleccione trabajador a gestionar:",
+                    options=pendientes_af["ID_CAND"].tolist(),
+                    format_func=lambda x: f"{pendientes_af.loc[pendientes_af['ID_CAND']==x, 'NOMBRE_CANDIDATO'].values[0]} | CC: {pendientes_af.loc[pendientes_af['ID_CAND']==x, 'CEDULA'].values[0]} | {pendientes_af.loc[pendientes_af['ID_CAND']==x, 'CIUDAD'].values[0]}",
+                    key="sel_cand_af_full"
+                )
+
+                fila_af = pendientes_af[pendientes_af["ID_CAND"] == cand_af_sel].iloc[0]
+                ciudad_trab = str(fila_af.get("CIUDAD", "")).strip()
+                caja_sugerida = sugerir_caja_por_ciudad(ciudad_trab)
+
+                # Mostrar cédula en bloque copiable para agilizar consulta en ADRES
+                st.info(f"📋 **Datos del ingreso:** `{fila_af['NOMBRE_CANDIDATO']}` · **CC:** `{fila_af['CEDULA'] or 'Sin cédula'}` · **Ciudad:** `{ciudad_trab}` · **Ingreso:** `{fila_af['FECHA_INGRESO']}`")
+
+                with st.form("form_gestion_afiliacion"):
+                    af1, af2, af3, af4 = st.columns(4)
+                    eps_actual = str(fila_af.get("EPS", "")).strip().upper()
+                    idx_eps = EPS_MAESTRO.index(eps_actual) if eps_actual in EPS_MAESTRO else 0
+                    eps_sel = af1.selectbox("EPS (Consultada en ADRES)", EPS_MAESTRO, index=idx_eps)
+
+                    arl_actual = str(fila_af.get("ARL", "SURA")).strip().upper() or "SURA"
+                    idx_arl = ARL_MAESTRO.index(arl_actual) if arl_actual in ARL_MAESTRO else 0
+                    arl_sel = af2.selectbox("ARL", ARL_MAESTRO, index=idx_arl)
+
+                    afp_actual = str(fila_af.get("AFP", "")).strip().upper()
+                    idx_afp = AFP_MAESTRO.index(afp_actual) if afp_actual in AFP_MAESTRO else 0
+                    afp_sel = af3.selectbox("AFP (Pensión)", AFP_MAESTRO, index=idx_afp)
+
+                    caja_actual = str(fila_af.get("CAJA", "")).strip().upper() or caja_sugerida
+                    idx_caja = CAJAS_MAESTRO.index(caja_actual) if caja_actual in CAJAS_MAESTRO else 0
+                    caja_sel = af4.selectbox("Caja de Compensación", CAJAS_MAESTRO, index=idx_caja)
+
+                    af5, af6, af7 = st.columns([1.4, 1.2, 1.8])
+                    est_tr_actual = str(fila_af.get("ESTADO_TRAMITE", "")).strip()
+                    idx_est_tr = ESTADOS_AFILIACION_ALEJO.index(est_tr_actual) if est_tr_actual in ESTADOS_AFILIACION_ALEJO else 0
+                    est_tr_sel = af5.selectbox("Estado del Trámite (Semáforo)", ESTADOS_AFILIACION_ALEJO, index=idx_est_tr)
+
+                    dig_actual = str(fila_af.get("DIGITADO_NOMINA", "NO")).strip()
+                    idx_dig = DIGITADO_NOMINA_OPCIONES.index(dig_actual) if dig_actual in DIGITADO_NOMINA_OPCIONES else 0
+                    dig_sel = af6.selectbox("Digitado Helisa / Siigo (Col. J)", DIGITADO_NOMINA_OPCIONES, index=idx_dig)
+
+                    nov_actual = str(fila_af.get("NOVEDADES", "")).strip() if pd.notna(fila_af.get("NOVEDADES")) else ""
+                    nov_af = af7.text_input("Novedades / Radicado", value=nov_actual, placeholder="Ej: Radicado EPS #12345, pendiente certificado...")
+
+                    if st.form_submit_button("💾 Guardar Afiliación en Base de Datos", type="primary", use_container_width=True):
+                        try:
+                            enviar_post_apps_script({
+                                "action": "upsert_afiliacion",
+                                "actor": user["nombre"],
+                                "id_afil": str(fila_af.get("ID_AFIL", "")).strip() if pd.notna(fila_af.get("ID_AFIL")) else "",
+                                "id_cand": cand_af_sel,
+                                "id_req": str(fila_af.get("ID_REQ", "")),
+                                "cc": str(fila_af.get("CEDULA", "")),
+                                "fecha_ingreso": str(fila_af.get("FECHA_INGRESO", "")),
+                                "ciudad": ciudad_trab,
+                                "nombre": str(fila_af.get("NOMBRE_CANDIDATO", "")),
+                                "eps": eps_sel,
+                                "arl": arl_sel,
+                                "afp": afp_sel,
+                                "caja": caja_sel,
+                                "estado_tramite": est_tr_sel,
+                                "digitado_nomina": dig_sel,
+                                "novedades": nov_af.strip()
+                            })
+                            limpiar_cache()
+                            st.success(f"✅ Afiliación de {fila_af['NOMBRE_CANDIDATO']} guardada correctamente.")
+                            time.sleep(1.2)
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Error guardando afiliación: {e}")
+        else:
+            st.info("Aún no hay trabajadores marcados como Contratado (Ingresó) desde el módulo de Contratación.")
+
+        # Histórico completo de la hoja Afiliaciones
+        st.divider()
+        with st.expander(f"📚 Base Histórica de Afiliaciones ({len(df_afil)} registros)", expanded=False):
+            if df_afil.empty:
+                st.info("Aún no hay registros guardados en la hoja Afiliaciones.")
+            else:
+                busq_af = st.text_input("Buscar en Afiliaciones por Nombre, CC o EPS:", key="busq_hist_af")
+                df_af_v = df_afil.copy()
+                if busq_af.strip():
+                    b = busq_af.strip()
+                    df_af_v = df_af_v[
+                        df_af_v["NOMBRE"].astype(str).str.contains(b, case=False, na=False) |
+                        df_af_v["CC"].astype(str).str.contains(b, case=False, na=False) |
+                        df_af_v["EPS"].astype(str).str.contains(b, case=False, na=False)
+                    ]
+                st.dataframe(df_af_v.iloc[::-1], use_container_width=True, hide_index=True)
+
+    # --------------------------------------------------------------------------
+    # SUB-PESTAÑA 2: TRASLADOS EPS / AFP
+    # --------------------------------------------------------------------------
+    with sub_tr:
+        st.markdown("#### 🔄 Control de Traslados de EPS / AFP")
+        if not df_tras.empty:
+            st.dataframe(df_tras.iloc[::-1], use_container_width=True, hide_index=True)
+        else:
+            st.info("No hay traslados registrados aún en la plataforma.")
+
+        col_tr1, col_tr2 = st.columns(2, gap="large")
+        with col_tr1:
+            with st.expander("➕ Registrar Nuevo Traslado EPS / AFP", expanded=True):
+                with st.form("form_nuevo_traslado", clear_on_submit=True):
+                    t_nom = st.text_input("Nombre Completo del Colaborador *").strip().upper()
+                    t_cc = st.text_input("Cédula *").strip()
+                    tc1, tc2 = st.columns(2)
+                    t_actual = tc1.selectbox("EPS / AFP Actual", EPS_MAESTRO + AFP_MAESTRO)
+                    t_dest = tc2.selectbox("EPS / AFP Destino (Traslado)", EPS_MAESTRO + AFP_MAESTRO)
+                    t_efec = st.date_input("Fecha Efectiva de Traslado", value=date.today() + timedelta(days=30))
+                    t_obs = st.text_input("Observaciones / Radicado", placeholder="Ej: Radicado con asesora Sanitas...")
+
+                    if st.form_submit_button("💾 Guardar Traslado", type="primary", use_container_width=True):
+                        if not t_nom or not t_cc:
+                            st.error("Nombre y Cédula son obligatorios.")
+                        else:
+                            try:
+                                id_t = generar_nuevo_id(df_tras, "TRA", "ID_TRAS")
+                                enviar_post_apps_script({
+                                    "action": "add_traslado",
+                                    "actor": user["nombre"],
+                                    "row": [
+                                        id_t, date.today().strftime("%Y-%m-%d"), t_nom, t_cc,
+                                        t_actual, t_dest, t_efec.strftime("%Y-%m-%d"),
+                                        "En trámite", t_obs.strip()
+                                    ]
+                                })
+                                limpiar_cache()
+                                st.success(f"Traslado {id_t} registrado.")
+                                time.sleep(1)
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"Error guardando traslado: {e}")
+
+        with col_tr2:
+            if not df_tras.empty:
+                with st.expander("✏️ Actualizar Estado de un Traslado", expanded=True):
+                    tras_sel = st.selectbox(
+                        "Seleccione traslado:",
+                        options=df_tras["ID_TRAS"].tolist(),
+                        format_func=lambda x: f"{x} - {df_tras.loc[df_tras['ID_TRAS']==x, 'NOMBRE'].values[0]} ({df_tras.loc[df_tras['ID_TRAS']==x, 'ESTADO'].values[0]})",
+                        key="sel_edit_tras"
+                    )
+                    fila_t = df_tras[df_tras["ID_TRAS"] == tras_sel].iloc[0]
+                    with st.form("form_edit_tras"):
+                        et_est = st.selectbox("Nuevo Estado", ["En trámite", "Radicado", "Traslado Efectivo", "Rechazado / Cancelado"])
+                        f_ef_act = pd.to_datetime(fila_t["FECHA_EFECTIVA"], errors="coerce")
+                        et_fec = st.date_input("Fecha Efectiva", value=f_ef_act.date() if not pd.isna(f_ef_act) else date.today())
+                        et_obs = st.text_input("Observaciones", value=str(fila_t.get("OBSERVACIONES", "")))
+                        if st.form_submit_button("💾 Actualizar Traslado", use_container_width=True):
+                            enviar_post_apps_script({
+                                "action": "update_traslado",
+                                "actor": user["nombre"],
+                                "id_tras": tras_sel,
+                                "estado": et_est,
+                                "fecha_efectiva": et_fec.strftime("%Y-%m-%d"),
+                                "observaciones": et_obs.strip()
+                            })
+                            limpiar_cache()
+                            st.success("Traslado actualizado.")
+                            time.sleep(1)
+                            st.rerun()
 
 def render_tab_admin():
     st.subheader("⚙️ Control de Usuarios, Auditoría y Respaldos (Gerencia / Admin)")
@@ -1659,9 +1885,9 @@ def render_tab_admin():
 
         st.divider()
         st.markdown("#### 📥 Exportar Respaldos (.CSV compatible con Excel)")
-        c_dl1, c_dl2 = st.columns(2)
+        c_dl1, c_dl2, c_dl3 = st.columns(3)
         c_dl1.download_button(
-            label="📄 Descargar Requerimientos (.csv)",
+            label="📄 Requerimientos (.csv)",
             data=df_req_global.to_csv(index=False).encode("utf-8-sig"),
             file_name=f"REQUERIMIENTOS_SERGEM_{date.today()}.csv",
             mime="text/csv",
@@ -1669,12 +1895,20 @@ def render_tab_admin():
             key="dl_req_csv"
         )
         c_dl2.download_button(
-            label="📄 Descargar Candidatos (.csv)",
+            label="📄 Candidatos (.csv)",
             data=df_cand.to_csv(index=False).encode("utf-8-sig"),
             file_name=f"CANDIDATOS_SERGEM_{date.today()}.csv",
             mime="text/csv",
             use_container_width=True,
             key="dl_cand_csv"
+        )
+        c_dl3.download_button(
+            label="📄 Afiliaciones (.csv)",
+            data=df_afil.to_csv(index=False).encode("utf-8-sig"),
+            file_name=f"AFILIACIONES_SERGEM_{date.today()}.csv",
+            mime="text/csv",
+            use_container_width=True,
+            key="dl_afil_csv"
         )
 
     with c_u_form:
