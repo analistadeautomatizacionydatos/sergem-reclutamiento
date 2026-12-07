@@ -1326,7 +1326,7 @@ def render_tab_gestion_humana():
         st.markdown("#### 📥 Bandeja de Vacantes")
         filtro_rapido = st.radio(
             "Filtro rápido:",
-            options=["Todas Abiertas", "🔴 Solo Vencidas / Urgentes", "✍️ En Contratación"],
+            options=["🎯 Pendientes GH", "🔴 Solo Vencidas / Urgentes", "✍️ En Contratación", "Todas Abiertas"],
             horizontal=True,
             label_visibility="collapsed",
             key="gh_filtro_rad"
@@ -1341,8 +1341,10 @@ def render_tab_gestion_humana():
         busq_cola = st.text_input("Buscar rápido", placeholder="🔍 Ciudad, cliente, cargo o ID...", label_visibility="collapsed", key="gh_busq")
 
         cola_filtrada = abiertas.copy()
-        if filtro_rapido == "🔴 Solo Vencidas / Urgentes":
-            cola_filtrada = cola_filtrada[cola_filtrada["ORDEN_PRIO"] <= 3]
+        if filtro_rapido == "🎯 Pendientes GH":
+            cola_filtrada = cola_filtrada[cola_filtrada["PENDIENTES_GH"] > 0]
+        elif filtro_rapido == "🔴 Solo Vencidas / Urgentes":
+            cola_filtrada = cola_filtrada[(cola_filtrada["ORDEN_PRIO"] <= 3) & (cola_filtrada["PENDIENTES_GH"] > 0)]
         elif filtro_rapido == "✍️ En Contratación":
             cola_filtrada = cola_filtrada[cola_filtrada["ESTADO"] == "Contratación"]
 
@@ -1576,7 +1578,7 @@ def render_tab_gestion_humana():
 
 def render_tab_contratacion():
     st.subheader("✍️ Gestión de Contratación y Documentación (Juan Camilo Berrío)")
-    st.caption("Control de firmas de contrato, ingresos y anulación documental por desistimiento, cierre o cancelación.")
+    st.caption("Control de firmas de contrato, actas de dotación (Prestación de Servicios) y anulación documental.")
 
     if df_cand.empty:
         st.info("No hay candidatos en proceso de contratación.")
@@ -1641,15 +1643,15 @@ def render_tab_contratacion():
                 st.error(f"Error registrando anulación: {e}")
         st.divider()
 
-    # 2. PERSONAL LISTO PARA FIRMA (Excluye vacantes ya canceladas o cerradas)
-    st.markdown("#### 📋 Personal Listo para Firma de Contrato")
+    # 2. PERSONAL LISTO PARA FIRMA O ACTA DE ENTREGA (Excluye vacantes ya canceladas o cerradas)
+    st.markdown("#### 📋 Personal Listo para Firma de Contrato / Acta de Entrega")
     en_proceso_firma = df_cand_req[
         (df_cand_req["ESTADO_CANDIDATO"] == "Aprobado - Pasa a Contratación (Juan Camilo)") &
         (~df_cand_req["ESTADO"].isin(["Cancelada", "Cerrada"]))
     ].copy()
     
     if en_proceso_firma.empty:
-        st.success("🎉 ¡Al día! No hay candidatos pendientes por firma de contrato en este momento.")
+        st.success("🎉 ¡Al día! No hay candidatos pendientes por firma o acta de entrega en este momento.")
     else:
         st.dataframe(
             en_proceso_firma[[
@@ -1660,49 +1662,82 @@ def render_tab_contratacion():
             hide_index=True
         )
         
-        st.markdown("#### Confirmar Firma e Ingreso del Trabajador")
-        col_f_a, col_f_b, col_f_c = st.columns([2, 1, 1])
-        
-        cand_firmar = col_f_a.selectbox(
-            "Seleccione candidato que ya firmó contrato:",
+        st.markdown("#### Gestionar Candidato Seleccionado")
+        cand_firmar = st.selectbox(
+            "Seleccione el candidato a gestionar:",
             options=en_proceso_firma["ID_CAND"].tolist(),
-            format_func=lambda x: f"{x} - {en_proceso_firma.loc[en_proceso_firma['ID_CAND']==x, 'NOMBRE_CANDIDATO'].values[0]} ({en_proceso_firma.loc[en_proceso_firma['ID_CAND']==x, 'CLIENTE'].values[0]})",
+            format_func=lambda x: f"{x} - {en_proceso_firma.loc[en_proceso_firma['ID_CAND']==x, 'NOMBRE_CANDIDATO'].values[0]} ({en_proceso_firma.loc[en_proceso_firma['ID_CAND']==x, 'CLIENTE'].values[0]} · {en_proceso_firma.loc[en_proceso_firma['ID_CAND']==x, 'CONTRATO'].values[0]})",
             key="sel_cand_firmar"
         )
-        fecha_real_ing = col_f_b.date_input("Fecha real de ingreso", value=date.today(), key="fec_real_ing")
-        accion_firma = col_f_c.selectbox("Resultado", ["Contratado (Ingresó)", "Desistido - Documentos Anulados (Camilo)", "Desiste / No contesta"], key="acc_firma")
-        
-        if st.button("✅ Confirmar Estado de Contratación", type="primary", key="btn_conf_firma"):
-            try:
-                id_req_asociado = en_proceso_firma.loc[en_proceso_firma["ID_CAND"] == cand_firmar, "ID_REQ"].values[0]
-                cant_pedida = int(df_req_global.loc[df_req_global["ID_REQ"] == id_req_asociado, "CANTIDAD"].values[0])
-                ya_contratados = len(df_cand[(df_cand["ID_REQ"] == id_req_asociado) & (df_cand["ESTADO_CANDIDATO"] == "Contratado (Ingresó)")])
-                cerrar_automatico = (accion_firma == "Contratado (Ingresó)" and (ya_contratados + 1) >= cant_pedida)
-                reactivar_vacante = (accion_firma != "Contratado (Ingresó)")
-                
-                enviar_post_apps_script({
-                    "action": "update_candidato_estado",
-                    "actor": user["nombre"],
-                    "id_cand": cand_firmar,
-                    "id_req": id_req_asociado,
-                    "estado_candidato": accion_firma,
-                    "fecha_ingreso": fecha_real_ing.strftime("%Y-%m-%d"),
-                    "pasar_req_a_contratacion": False,
-                    "reactivar_req": reactivar_vacante,
-                    "cerrar_req": cerrar_automatico
-                }, "⏳ Confirmando estado de contratación...")
-                
-                if cerrar_automatico:
-                    st.toast(f"¡Todos los cupos de {id_req_asociado} fueron cubiertos! Solicitud marcada como CERRADA.")
-                elif accion_firma == "Contratado (Ingresó)":
-                    st.toast("Trabajador contratado. Ya aparece en la bandeja de Afiliaciones (Alejandro Ordóñez).")
+
+        fila_cand_sel = en_proceso_firma[en_proceso_firma["ID_CAND"] == cand_firmar].iloc[0]
+        contrato_sel = str(fila_cand_sel.get("CONTRATO", "")).strip().lower()
+        es_prestacion = ("prestación" in contrato_sel or "prestacion" in contrato_sel or "servicios" in contrato_sel)
+
+        if es_prestacion:
+            st.info("📦 **Contrato por Prestación de Servicios:** La fecha de ingreso la coordina directamente el Jefe de Zona. Solo confirma el envío del acta de entrega de dotación.")
+            if st.button("📦 Enviar Acta de Entrega", type="primary", key="btn_acta_entrega"):
+                try:
+                    id_req_asociado = fila_cand_sel["ID_REQ"]
+                    cant_pedida = int(df_req_global.loc[df_req_global["ID_REQ"] == id_req_asociado, "CANTIDAD"].values[0])
+                    ya_contratados = len(df_cand[(df_cand["ID_REQ"] == id_req_asociado) & (df_cand["ESTADO_CANDIDATO"] == "Contratado (Ingresó)")])
+                    cerrar_automatico = ((ya_contratados + 1) >= cant_pedida)
+
+                    enviar_post_apps_script({
+                        "action": "update_candidato_estado",
+                        "actor": user["nombre"],
+                        "id_cand": cand_firmar,
+                        "id_req": id_req_asociado,
+                        "estado_candidato": "Contratado (Ingresó)",
+                        "fecha_ingreso": "",
+                        "nota_extra": f"Acta de entrega de dotación enviada por {user['nombre']} el {date.today()} (Prestación de Servicios)",
+                        "pasar_req_a_contratacion": False,
+                        "reactivar_req": False,
+                        "cerrar_req": cerrar_automatico
+                    }, "⏳ Registrando envío de acta de entrega...")
+
+                    limpiar_cache()
+                    st.success(f"✅ Acta de entrega registrada para {fila_cand_sel['NOMBRE_CANDIDATO']}.")
+                    time.sleep(1.5)
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Error registrando acta de entrega: {e}")
+        else:
+            col_f_b, col_f_c = st.columns(2)
+            fecha_real_ing = col_f_b.date_input("Fecha real de ingreso", value=date.today(), key="fec_real_ing")
+            accion_firma = col_f_c.selectbox("Resultado", ["Contratado (Ingresó)", "Desistido - Documentos Anulados (Camilo)", "Desiste / No contesta"], key="acc_firma")
+            
+            if st.button("✅ Confirmar Estado de Contratación", type="primary", key="btn_conf_firma"):
+                try:
+                    id_req_asociado = fila_cand_sel["ID_REQ"]
+                    cant_pedida = int(df_req_global.loc[df_req_global["ID_REQ"] == id_req_asociado, "CANTIDAD"].values[0])
+                    ya_contratados = len(df_cand[(df_cand["ID_REQ"] == id_req_asociado) & (df_cand["ESTADO_CANDIDATO"] == "Contratado (Ingresó)")])
+                    cerrar_automatico = (accion_firma == "Contratado (Ingresó)" and (ya_contratados + 1) >= cant_pedida)
+                    reactivar_vacante = (accion_firma != "Contratado (Ingresó)")
                     
-                limpiar_cache()
-                st.success("✅ Estado actualizado correctamente.")
-                time.sleep(1.5)
-                st.rerun()
-            except Exception as e:
-                st.error(f"Error confirmando contratación: {e}")
+                    enviar_post_apps_script({
+                        "action": "update_candidato_estado",
+                        "actor": user["nombre"],
+                        "id_cand": cand_firmar,
+                        "id_req": id_req_asociado,
+                        "estado_candidato": accion_firma,
+                        "fecha_ingreso": fecha_real_ing.strftime("%Y-%m-%d"),
+                        "pasar_req_a_contratacion": False,
+                        "reactivar_req": reactivar_vacante,
+                        "cerrar_req": cerrar_automatico
+                    }, "⏳ Confirmando estado de contratación...")
+                    
+                    if cerrar_automatico:
+                        st.toast(f"¡Todos los cupos de {id_req_asociado} fueron cubiertos! Solicitud marcada como CERRADA.")
+                    elif accion_firma == "Contratado (Ingresó)":
+                        st.toast("Trabajador contratado. Ya aparece en la bandeja de Afiliaciones (Alejandro Ordóñez).")
+                        
+                    limpiar_cache()
+                    st.success("✅ Estado actualizado correctamente.")
+                    time.sleep(1.5)
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Error confirmando contratación: {e}")
 
     st.divider()
     traza_camilo = df_cand_req[
