@@ -21,7 +21,7 @@ st.set_page_config(
 )
 
 # ==============================================================================
-# CSS CORPORATIVO, ANTI-PARPADEO Y OCULTAMIENTO DE BOTONES DE GITHUB / STREAMLIT
+# CSS CORPORATIVO, ANTI-PARPADEO Y BLOQUEO LIMPIO DE BOTONES EN ACCIÓN MANUAL
 # ==============================================================================
 st.markdown("""
 <style>
@@ -31,34 +31,37 @@ st.markdown("""
         color: #1E293B !important;
     }
 
-    /* Separación visual: solo al presionar botones (acción manual), bloquear clics y mostrar espera */
+    /* Mantener la pantalla siempre nítida (sin desteñirse), bloqueando SOLO los botones al hacer clic */
+    [data-stale="true"] {
+        opacity: 1 !important;
+        transition: none !important;
+        cursor: wait !important;
+    }
     [data-stale="true"] button {
         pointer-events: none !important;
         opacity: 0.45 !important;
         cursor: wait !important;
-        filter: grayscale(40%) !important;
-    }
-    [data-stale="true"] {
-        cursor: wait !important;
     }
 
-    /* Aviso flotante fijo en la parte superior central mientras guarda en Google Sheets */
+    /* Aviso flotante limpio y elegante solo cuando se guarda un cambio */
     div[data-testid="stSpinner"] {
         position: fixed !important;
-        top: 16px !important;
+        top: 18px !important;
         left: 50% !important;
         transform: translateX(-50%) !important;
         z-index: 999999 !important;
-        background-color: #0F172A !important;
-        color: #FFFFFF !important;
-        padding: 12px 24px !important;
-        border-radius: 30px !important;
-        border: 2px solid #D90429 !important;
-        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.35) !important;
+        background-color: #FFFFFF !important;
+        color: #0F172A !important;
+        padding: 10px 22px !important;
+        border-radius: 10px !important;
+        border: 1px solid #CBD5E1 !important;
+        border-left: 5px solid #D90429 !important;
+        box-shadow: 0 6px 20px rgba(15, 23, 42, 0.16) !important;
         font-weight: 600 !important;
     }
     div[data-testid="stSpinner"] * {
-        color: #FFFFFF !important;
+        color: #0F172A !important;
+        background-color: transparent !important;
     }
 
     #MainMenu {display: none !important; visibility: hidden !important;}
@@ -472,7 +475,7 @@ def sugerir_caja_por_ciudad(ciudad_str):
         return "COMFAMILIAR MAGDALENA"
     return "COMFANDI"
 
-@st.cache_data(ttl=20)
+@st.cache_data(ttl=20, show_spinner=False)
 def cargar_datos():
     url = get_apps_script_url()
     resp = requests.get(url, timeout=25)
@@ -780,7 +783,7 @@ with st.sidebar:
     """, unsafe_allow_html=True)
 
     if st.button("🔄 Sincronizar Datos", use_container_width=True):
-        with st.spinner("Sincronizando base de datos..."):
+        with st.spinner("⏳ Sincronizando base de datos..."):
             limpiar_cache()
         st.rerun()
     if st.button("🚪 Cerrar Sesión", use_container_width=True):
