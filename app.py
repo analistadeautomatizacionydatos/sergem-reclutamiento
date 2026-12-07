@@ -1548,20 +1548,19 @@ def render_tab_gestion_humana():
 
 def render_tab_contratacion():
     st.subheader("✍️ Gestión de Contratación y Documentación (Juan Camilo Berrío)")
-    st.caption("Control de firmas de contrato, ingresos y anulación documental por desistimiento o cancelación.")
+    st.caption("Control de firmas de contrato, ingresos y anulación documental por desistimiento, cierre o cancelación.")
 
     if df_cand.empty:
         st.info("No hay candidatos en proceso de contratación.")
         return
 
-    # Cruzar candidatos con el estado actual de su REQ para detectar vacantes canceladas o cerradas
     df_cand_req = df_cand.merge(
         df_req_global[["ID_REQ", "CIUDAD", "CLIENTE", "CARGO", "VEHICULO", "CONTRATO", "SOLICITANTE", "ESTADO"]],
         on="ID_REQ",
         how="left"
     )
 
-    # 1. ALERTA DOCUMENTAL: Desistidos por Jefe de Zona O Vacante Cancelada (incluye REQ-0618 Mateo Osorio)
+    # 1. ALERTA DOCUMENTAL: Desistidos, Vacante Cancelada o Cerrada manualmente con candidato en firma
     mask_alerta = (
         df_cand_req["ESTADO_CANDIDATO"].isin([
             "Desistido (Reportado por Jefe de Zona)",
@@ -1569,13 +1568,13 @@ def render_tab_contratacion():
         ]) |
         (
             (df_cand_req["ESTADO_CANDIDATO"] == "Aprobado - Pasa a Contratación (Juan Camilo)") &
-            (df_cand_req["ESTADO"] == "Cancelada")
+            (df_cand_req["ESTADO"].isin(["Cancelada", "Cerrada"]))
         )
     )
     desistidos_pendientes = df_cand_req[mask_alerta].copy()
 
     if not desistidos_pendientes.empty:
-        st.error(f"🚨 **ATENCIÓN DOCUMENTAL:** Hay **{len(desistidos_pendientes)} candidato(s)** por desistimiento o vacante cancelada. Por favor anula/archiva su carpeta de contrato y confirma abajo:")
+        st.error(f"🚨 **ATENCIÓN DOCUMENTAL:** Hay **{len(desistidos_pendientes)} candidato(s)** por desistimiento o vacante cerrada/cancelada. Por favor anula/archiva su carpeta de contrato y confirma abajo:")
         st.dataframe(
             desistidos_pendientes[[
                 "ID_CAND", "ID_REQ", "NOMBRE_CANDIDATO", "CEDULA",
@@ -1614,11 +1613,11 @@ def render_tab_contratacion():
                 st.error(f"Error registrando anulación: {e}")
         st.divider()
 
-    # 2. PERSONAL LISTO PARA FIRMA (Excluye vacantes ya canceladas)
+    # 2. PERSONAL LISTO PARA FIRMA (Excluye vacantes ya canceladas o cerradas)
     st.markdown("#### 📋 Personal Listo para Firma de Contrato")
     en_proceso_firma = df_cand_req[
         (df_cand_req["ESTADO_CANDIDATO"] == "Aprobado - Pasa a Contratación (Juan Camilo)") &
-        (df_cand_req["ESTADO"] != "Cancelada")
+        (~df_cand_req["ESTADO"].isin(["Cancelada", "Cerrada"]))
     ].copy()
     
     if en_proceso_firma.empty:
@@ -1919,6 +1918,77 @@ def render_tab_afiliaciones():
 def render_tab_admin():
     st.subheader("⚙️ Control de Usuarios, Auditoría y Respaldos (Gerencia / Admin)")
 
+    # ==========================================================================
+    # PANEL EXCLUSIVO USUARIO MÁSTER (admin): REABRIR VACANTES CERRADAS/CANCELADAS
+    # ==========================================================================
+    es_master_admin = (
+        user["usuario"].strip().lower() == "admin" or
+        str(rol).strip().lower() == "administrador"
+    )
+
+    if es_master_admin:
+        with st.expander("🔓 Reabrir Vacante Cerrada o Cancelada (Exclusivo Administrador)", expanded=True):
+            st.caption("Permite reactivar una solicitud que fue cerrada o cancelada por error o por cambio de candidato, dejando trazabilidad en la bitácora.")
+            reqs_finalizadas = df_req_global[df_req_global["ESTADO"].isin(["Cerrada", "Cancelada"])].copy()
+
+            if reqs_finalizadas.empty:
+                st.info("No hay vacantes cerradas o canceladas en la base de datos.")
+            else:
+                reqs_finalizadas = reqs_finalizadas.iloc[::-1]
+                col_r1, col_r2, col_r3 = st.columns([2.2, 1.1, 1.7])
+
+                req_reabrir = col_r1.selectbox(
+                    "Seleccione la vacante a reactivar:",
+                    options=reqs_finalizadas["ID_REQ"].tolist(),
+                    format_func=lambda x: (
+                        f"{x} | {reqs_finalizadas.loc[reqs_finalizadas['ID_REQ']==x, 'CIUDAD'].values[0]} — "
+                        f"{reqs_finalizadas.loc[reqs_finalizadas['ID_REQ']==x, 'CLIENTE'].values[0]} "
+                        f"({reqs_finalizadas.loc[reqs_finalizadas['ID_REQ']==x, 'ESTADO'].values[0]})"
+                    ),
+                    key="adm_sel_reabrir"
+                )
+                nuevo_est_reabrir = col_r2.selectbox(
+                    "Pasar a estado:",
+                    ["Activa", "Contratación", "En pausa"],
+                    key="adm_est_reabrir"
+                )
+                motivo_reabrir = col_r3.text_input(
+                    "Motivo de reapertura (obligatorio) *",
+                    placeholder="Ej: Cambio de candidato / Requerimiento reactivado...",
+                    key="adm_motivo_reabrir"
+                )
+
+                if st.button("🔓 Reactivar Vacante Ahora", type="primary", key="btn_adm_reabrir"):
+                    if not motivo_reabrir.strip():
+                        st.warning("Por favor indica el motivo de la reapertura para dejarlo en la auditoría.")
+                    else:
+                        try:
+                            fila_r = reqs_finalizadas[reqs_finalizadas["ID_REQ"] == req_reabrir].iloc[0]
+                            obs_ant = str(fila_r.get("OBSERVACIONES", "")).strip()
+                            nota_reap = f"[{date.today()} - {user['nombre']}] REAPERTURA ({fila_r['ESTADO']} -> {nuevo_est_reabrir}): {motivo_reabrir.strip()}"
+                            obs_nueva = f"{obs_ant} | {nota_reap}" if obs_ant else nota_reap
+
+                            enviar_post_apps_script({
+                                "action": "update_requerimiento",
+                                "actor": user["nombre"],
+                                "id_req": req_reabrir,
+                                "estado": nuevo_est_reabrir,
+                                "observaciones": obs_nueva,
+                                "ultima_actualizacion": datetime.now().strftime("%Y-%m-%d %H:%M")
+                            }, f"⏳ Reactivando {req_reabrir} a estado '{nuevo_est_reabrir}'...")
+
+                            limpiar_cache()
+                            st.success(f"✅ Vacante **{req_reabrir}** reactivada a **{nuevo_est_reabrir}**. Ya vuelve a aparecer en el Tablero y en Gestión Humana.")
+                            time.sleep(1.2)
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Error reactivando vacante: {e}")
+
+        st.divider()
+
+    # ==========================================================================
+    # GESTIÓN DE USUARIOS Y RESPALDOS
+    # ==========================================================================
     c_u_list, c_u_form = st.columns([1.4, 1], gap="large")
 
     with c_u_list:
