@@ -31,9 +31,34 @@ st.markdown("""
         color: #1E293B !important;
     }
 
+    /* Separación visual: solo al presionar botones (acción manual), bloquear clics y mostrar espera */
+    [data-stale="true"] button {
+        pointer-events: none !important;
+        opacity: 0.45 !important;
+        cursor: wait !important;
+        filter: grayscale(40%) !important;
+    }
     [data-stale="true"] {
-        opacity: 1 !important;
-        transition: none !important;
+        cursor: wait !important;
+    }
+
+    /* Aviso flotante fijo en la parte superior central mientras guarda en Google Sheets */
+    div[data-testid="stSpinner"] {
+        position: fixed !important;
+        top: 16px !important;
+        left: 50% !important;
+        transform: translateX(-50%) !important;
+        z-index: 999999 !important;
+        background-color: #0F172A !important;
+        color: #FFFFFF !important;
+        padding: 12px 24px !important;
+        border-radius: 30px !important;
+        border: 2px solid #D90429 !important;
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.35) !important;
+        font-weight: 600 !important;
+    }
+    div[data-testid="stSpinner"] * {
+        color: #FFFFFF !important;
     }
 
     #MainMenu {display: none !important; visibility: hidden !important;}
