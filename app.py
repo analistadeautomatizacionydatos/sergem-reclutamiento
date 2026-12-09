@@ -369,7 +369,7 @@ ESTADOS_AFILIACION_ALEJO = [
 
 DIGITADO_NOMINA_OPCIONES = [
     "NO",
-    "SI (DIGI - Helisa/Siigo)"
+    "SI"
 ]
 
 ROLES_SISTEMA = ["Jefe de Zona", "Gestión Humana", "Contratación", "Afiliaciones", "Gerencia", "Administrador"]
