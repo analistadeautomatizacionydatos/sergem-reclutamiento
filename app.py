@@ -1858,7 +1858,7 @@ def render_tab_afiliaciones():
 
                     dig_actual = str(fila_af.get("DIGITADO_NOMINA", "NO")).strip()
                     idx_dig = DIGITADO_NOMINA_OPCIONES.index(dig_actual) if dig_actual in DIGITADO_NOMINA_OPCIONES else 0
-                    dig_sel = af6.selectbox("Digitado Helisa / Siigo (Col. J)", DIGITADO_NOMINA_OPCIONES, index=idx_dig)
+                    dig_sel = af6.selectbox("Creado en Siigo y servicios.sergemsas", DIGITADO_NOMINA_OPCIONES, index=idx_dig)
 
                     nov_actual = str(fila_af.get("NOVEDADES", "")).strip() if pd.notna(fila_af.get("NOVEDADES")) else ""
                     nov_af = af7.text_input("Novedades / Radicado", value=nov_actual, placeholder="Ej: Radicado EPS #12345, pendiente certificado...")
