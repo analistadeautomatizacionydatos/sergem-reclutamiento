@@ -2212,6 +2212,11 @@ def render_tab_afiliaciones():
                 on="ID_REQ",
                 how="left"
             )
+            # Excluir contratos por Prestación de Servicios (no requieren afiliación por SERGEM)
+            mask_prest_af = contratados_df["CONTRATO"].astype(str).str.lower().str.contains("prestaci|servicios", na=False)
+            contratados_df = contratados_df[~mask_prest_af].copy()
+
+        if not contratados_df.empty:
             if not df_afil.empty:
                 afil_slim = df_afil[["ID_CAND", "ID_AFIL", "EPS", "ARL", "AFP", "CAJA", "ESTADO_TRAMITE", "DIGITADO_NOMINA", "NOVEDADES"]].copy()
                 contratados_df = contratados_df.merge(afil_slim, on="ID_CAND", how="left")
