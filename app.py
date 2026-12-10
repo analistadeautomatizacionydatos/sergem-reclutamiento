@@ -5,7 +5,18 @@ from datetime import datetime, date, timedelta
 import time
 import os
 import re
+import io
+import json
+import base64
+import zipfile
 import hashlib
+import docx
+
+try:
+    from PIL import Image
+    PIL_OK = True
+except Exception:
+    PIL_OK = False
 
 # ==============================================================================
 # CONFIGURACIÓN DE PÁGINA E ÍCONO DEL NAVEGADOR
@@ -412,6 +423,29 @@ COLS_TRAS = [
     "EPS_TRASLADO", "FECHA_EFECTIVA", "ESTADO", "OBSERVACIONES"
 ]
 
+DOCS_REQUISITOS_GH = [
+    ("cedula", "1. Cédula (ambos lados)"),
+    ("licencia", "2. Licencia de conducción (ambos lados)"),
+    ("tarjeta_propiedad", "3. Tarjeta de propiedad (ambos lados)"),
+    ("soat_tecno", "4. SOAT y Tecnomecánica"),
+    ("hoja_vida", "5. Hoja de vida"),
+    ("diploma", "6. Diploma de bachiller o acta de grado"),
+    ("libreta_militar", "7. Libreta militar (opcional)"),
+    ("certificados_lab", "8. Certificados laborales")
+]
+
+MESES_ES = {
+    1: "enero", 2: "febrero", 3: "marzo", 4: "abril", 5: "mayo", 6: "junio",
+    7: "julio", 8: "agosto", 9: "septiembre", 10: "octubre", 11: "noviembre", 12: "diciembre"
+}
+
+COLS_EXP = [
+    "ID_CAND", "ID_REQ", "CORREO", "DIRECCION", "BARRIO", "RODAMIENTO",
+    "ALTURA", "PESO", "TALLA_CAMISA", "TALLA_PANTALON", "TALLA_BOTAS",
+    "CONTACTO_EMERG_1", "CONTACTO_EMERG_2", "CARPETA_DRIVE_ID",
+    "CARPETA_DRIVE_URL", "DOCS_JSON", "ULTIMA_ACTUALIZACION"
+]
+
 COLS_HIST = ["FECHA_HORA", "USUARIO", "MODULO", "ID_REGISTRO", "ACCION", "DETALLE"]
 
 # ==============================================================================
@@ -472,9 +506,85 @@ def sugerir_caja_por_ciudad(ciudad_str):
     if any(x in c for x in ["cúcuta", "cucuta", "pamplona"]):
         return "COMFANORTE"
     if "santa marta" in c:
-        return "COMFAMILIAR MAGDALENA"
+        return "CAJAMAG"
     return "COMFANDI"
-    return "CAJAMAG"
+
+def comprimir_archivo_para_drive(uploaded_file):
+    raw_bytes = uploaded_file.getvalue()
+    mime = uploaded_file.type or "application/octet-stream"
+    fname = uploaded_file.name
+
+    if PIL_OK and mime.startswith("image/"):
+        try:
+            img = Image.open(io.BytesIO(raw_bytes))
+            if img.mode in ("RGBA", "P"):
+                img = img.convert("RGB")
+            img.thumbnail((1600, 1600))
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=78, optimize=True)
+            raw_bytes = buf.getvalue()
+            mime = "image/jpeg"
+            if not fname.lower().endswith(".jpg"):
+                fname = os.path.splitext(fname)[0] + ".jpg"
+        except Exception:
+            pass
+    return base64.b64encode(raw_bytes).decode("utf-8"), mime, fname
+
+def descargar_archivo_privado_drive(file_id):
+    url = get_apps_script_url()
+    resp = requests.get(url, params={"action": "get_file", "file_id": file_id}, timeout=30)
+    resp.raise_for_status()
+    data = resp.json()
+    if data.get("status") != "ok":
+        raise Exception(data.get("message", "No se pudo leer el archivo de Drive"))
+    return base64.b64decode(data["base64"]), data.get("mimeType", ""), data.get("name", "documento")
+
+def reemplazar_marcadores_docx(ruta_plantilla, reemplazos):
+    doc = docx.Document(ruta_plantilla)
+    def proc_p(p):
+        txt = p.text
+        cambio = False
+        for k, v in reemplazos.items():
+            if k in txt:
+                txt = txt.replace(k, str(v))
+                cambio = True
+        if cambio:
+            if p.runs:
+                p.runs[0].text = txt
+                for r in p.runs[1:]:
+                    r.text = ""
+            else:
+                p.text = txt
+
+    for p in doc.paragraphs:
+        proc_p(p)
+    for t in doc.tables:
+        for row in t.rows:
+            for cell in row.cells:
+                for p in cell.paragraphs:
+                    proc_p(p)
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+def generar_kit_contratacion_zip(reemplazos, solo_dotacion=False):
+    buf_zip = io.BytesIO()
+    carpeta_pl = "plantillas"
+    with zipfile.ZipFile(buf_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        if solo_dotacion:
+            pl_dot = os.path.join(carpeta_pl, "05_CARTA_ENTREGA_DOTACION.docx")
+            if os.path.exists(pl_dot):
+                zf.writestr("05_CARTA_ENTREGA_DOTACION.docx", reemplazar_marcadores_docx(pl_dot, reemplazos))
+        else:
+            if os.path.exists(carpeta_pl):
+                for fn in sorted(os.listdir(carpeta_pl)):
+                    ruta = os.path.join(carpeta_pl, fn)
+                    if fn.lower().endswith(".docx"):
+                        zf.writestr(fn, reemplazar_marcadores_docx(ruta, reemplazos))
+                    elif fn.lower().endswith(".pdf"):
+                        with open(ruta, "rb") as f_pdf:
+                            zf.writestr(fn, f_pdf.read())
+    return buf_zip.getvalue()
 
 @st.cache_data(ttl=20, show_spinner=False)
 def cargar_datos():
@@ -492,6 +602,7 @@ def cargar_datos():
     df_hist = pd.DataFrame(data.get("historial", [])) if data.get("historial") else pd.DataFrame(columns=COLS_HIST)
     df_afil = pd.DataFrame(data.get("afiliaciones", [])) if data.get("afiliaciones") else pd.DataFrame(columns=COLS_AFIL)
     df_tras = pd.DataFrame(data.get("traslados", [])) if data.get("traslados") else pd.DataFrame(columns=COLS_TRAS)
+    df_exp = pd.DataFrame(data.get("expedientes", [])) if data.get("expedientes") else pd.DataFrame(columns=COLS_EXP)
     
     if not df_req.empty:
         df_req["CANTIDAD"] = pd.to_numeric(df_req["CANTIDAD"], errors="coerce").fillna(1).astype(int)
@@ -508,12 +619,12 @@ def cargar_datos():
         df_tras["FECHA_SOLICITUD"] = limpiar_col_fecha(df_tras["FECHA_SOLICITUD"])
         df_tras["FECHA_EFECTIVA"] = limpiar_col_fecha(df_tras["FECHA_EFECTIVA"])
         
-    return df_req, df_cand, df_users, df_hist, df_afil, df_tras
+    return df_req, df_cand, df_users, df_hist, df_afil, df_tras, df_exp
 
 def enviar_post_apps_script(payload, mensaje_carga="⏳ Guardando cambios en el sistema, por favor espera..."):
     with st.spinner(mensaje_carga):
         url = get_apps_script_url()
-        resp = requests.post(url, json=payload, timeout=25)
+        resp = requests.post(url, json=payload, timeout=45)
         resp.raise_for_status()
         res_json = resp.json()
         if res_json.get("status") != "ok":
@@ -647,7 +758,7 @@ def filtrar_notificaciones_perfil(df_hist, user_obj, df_req_all):
 # CARGA INICIAL Y RESTAURACIÓN AUTOMÁTICA DE SESIÓN AL REFRESCAR (F5)
 # ==============================================================================
 try:
-    df_req_global, df_cand, df_users, df_hist, df_afil, df_tras = cargar_datos()
+    df_req_global, df_cand, df_users, df_hist, df_afil, df_tras, df_exp = cargar_datos()
 except Exception as e:
     st.error(f"No se pudo conectar con Google Sheets. Verifica APPS_SCRIPT_URL: {e}")
     st.stop()
@@ -680,6 +791,8 @@ if "ultimo_hist_visto" not in st.session_state:
     st.session_state.ultimo_hist_visto = None
 if "kpi_filtro_activo" not in st.session_state:
     st.session_state.kpi_filtro_activo = "TODOS"
+if "doc_preview" not in st.session_state:
+    st.session_state.doc_preview = None
 
 if st.session_state.usuario_actual is None and "session" in st.query_params:
     usuario_recuperado = validar_token_sesion(st.query_params["session"], usuarios_activos)
@@ -739,7 +852,7 @@ puede_editar_contrato = (
 @st.fragment(run_every="25s")
 def vigilar_actualizaciones_silenciosas():
     try:
-        df_r_bg, _, _, df_h_bg, _, _ = cargar_datos()
+        df_r_bg, _, _, df_h_bg, _, _, _ = cargar_datos()
         notifs_bg = filtrar_notificaciones_perfil(df_h_bg, user, df_r_bg)
         if not notifs_bg.empty:
             notifs_bg = notifs_bg.copy()
@@ -793,6 +906,7 @@ with st.sidebar:
         st.session_state.borrador_solicitud = None
         st.session_state.ultimo_hist_visto = None
         st.session_state.kpi_filtro_activo = "TODOS"
+        st.session_state.doc_preview = None
         if "session" in st.query_params:
             del st.query_params["session"]
         st.rerun()
@@ -1520,6 +1634,92 @@ def render_tab_gestion_humana():
                                     st.success(f"✅ Etapa de {c_row['NOMBRE_CANDIDATO']} actualizada.")
                                     time.sleep(0.8)
                                     st.rerun()
+
+                        # FICHA DE INGRESO Y DOCUMENTOS (GOOGLE DRIVE)
+                        exp_row = df_exp[df_exp["ID_CAND"] == cid].iloc[0].to_dict() if (not df_exp.empty and cid in df_exp["ID_CAND"].values) else {}
+                        try:
+                            docs_up = json.loads(exp_row.get("DOCS_JSON", "{}") or "{}")
+                        except Exception:
+                            docs_up = {}
+
+                        with st.expander(f"📋 Ficha de Ingreso y Documentos para Contratación ({len(docs_up)}/8 cargados)"):
+                            with st.form(f"form_exp_{cid}"):
+                                e1, e2, e3 = st.columns(3)
+                                e_cor = e1.text_input("Correo electrónico", value=str(exp_row.get("CORREO", "")))
+                                e_dir = e2.text_input("Dirección de residencia", value=str(exp_row.get("DIRECCION", "")))
+                                e_bar = e3.text_input("Barrio", value=str(exp_row.get("BARRIO", "")))
+
+                                e4, e5, e6 = st.columns(3)
+                                e_rod = e4.text_input("Rodamiento (ej: $350.000)", value=str(exp_row.get("RODAMIENTO", "")))
+                                e_alt = e5.text_input("Altura (ej: 1.75 m)", value=str(exp_row.get("ALTURA", "")))
+                                e_pes = e6.text_input("Peso (ej: 74 kg)", value=str(exp_row.get("PESO", "")))
+
+                                t1, t2, t3 = st.columns(3)
+                                e_cam = t1.text_input("Talla Camisa", value=str(exp_row.get("TALLA_CAMISA", "")))
+                                e_pan = t2.text_input("Talla Pantalón", value=str(exp_row.get("TALLA_PANTALON", "")))
+                                e_bot = t3.text_input("Talla Botas", value=str(exp_row.get("TALLA_BOTAS", "")))
+
+                                ce1, ce2 = st.columns(2)
+                                e_c1 = ce1.text_input("Contacto Emergencia 1 (Nombre - Parentesco - Tel)", value=str(exp_row.get("CONTACTO_EMERG_1", "")))
+                                e_c2 = ce2.text_input("Contacto Emergencia 2 (Nombre - Parentesco - Tel)", value=str(exp_row.get("CONTACTO_EMERG_2", "")))
+
+                                if st.form_submit_button("💾 Guardar Ficha de Ingreso", use_container_width=True):
+                                    enviar_post_apps_script({
+                                        "action": "save_expediente",
+                                        "actor": user["nombre"],
+                                        "id_cand": cid,
+                                        "id_req": req_sel_id,
+                                        "nombre_cand": c_row["NOMBRE_CANDIDATO"],
+                                        "correo": e_cor.strip(),
+                                        "direccion": e_dir.strip(),
+                                        "barrio": e_bar.strip(),
+                                        "rodamiento": e_rod.strip(),
+                                        "altura": e_alt.strip(),
+                                        "peso": e_pes.strip(),
+                                        "talla_camisa": e_cam.strip().upper(),
+                                        "talla_pantalon": e_pan.strip(),
+                                        "talla_botas": e_bot.strip(),
+                                        "contacto_emerg_1": e_c1.strip(),
+                                        "contacto_emerg_2": e_c2.strip()
+                                    }, "⏳ Guardando ficha de ingreso...")
+                                    limpiar_cache()
+                                    st.success("✅ Ficha de ingreso guardada.")
+                                    time.sleep(0.8)
+                                    st.rerun()
+
+                            st.markdown("**📎 Subir Documentos a Google Drive (las fotos se comprimen automáticamente):**")
+                            d_c1, d_c2 = st.columns([1.2, 1.8])
+                            doc_k_sel = d_c1.selectbox(
+                                "Documento a subir:",
+                                options=[k for k, _ in DOCS_REQUISITOS_GH],
+                                format_func=lambda k: dict(DOCS_REQUISITOS_GH)[k] + (" ✅" if k in docs_up else ""),
+                                key=f"dk_{cid}"
+                            )
+                            up_file = d_c2.file_uploader(
+                                "Seleccionar foto o PDF",
+                                type=["jpg", "jpeg", "png", "pdf"],
+                                key=f"uf_{cid}",
+                                label_visibility="collapsed"
+                            )
+                            if up_file is not None:
+                                if st.button("☁️ Subir Documento al Expediente", key=f"btn_up_{cid}", type="primary", use_container_width=True):
+                                    b64_str, mime_f, fname_f = comprimir_archivo_para_drive(up_file)
+                                    enviar_post_apps_script({
+                                        "action": "upload_doc_candidato",
+                                        "actor": user["nombre"],
+                                        "id_cand": cid,
+                                        "id_req": req_sel_id,
+                                        "nombre_cand": c_row["NOMBRE_CANDIDATO"],
+                                        "cedula": str(c_row["CEDULA"]),
+                                        "doc_key": doc_k_sel,
+                                        "filename": f"{doc_k_sel}_{fname_f}",
+                                        "mimeType": mime_f,
+                                        "base64": b64_str
+                                    }, f"⏳ Subiendo {dict(DOCS_REQUISITOS_GH)[doc_k_sel]} a Drive...")
+                                    limpiar_cache()
+                                    st.success("✅ Documento subido a Drive.")
+                                    time.sleep(0.8)
+                                    st.rerun()
             else:
                 st.info("Aún no hay candidatos postulados para esta vacante. Registra el primero abajo:")
 
@@ -1674,6 +1874,105 @@ def render_tab_contratacion():
         fila_cand_sel = en_proceso_firma[en_proceso_firma["ID_CAND"] == cand_firmar].iloc[0]
         contrato_sel = str(fila_cand_sel.get("CONTRATO", "")).strip().lower()
         es_prestacion = ("prestación" in contrato_sel or "prestacion" in contrato_sel or "servicios" in contrato_sel)
+
+        exp_c = df_exp[df_exp["ID_CAND"] == cand_firmar].iloc[0].to_dict() if (not df_exp.empty and cand_firmar in df_exp["ID_CAND"].values) else {}
+        try:
+            docs_c = json.loads(exp_c.get("DOCS_JSON", "{}") or "{}")
+        except Exception:
+            docs_c = {}
+
+        # A. EXPEDIENTE DIGITAL Y VISOR PRIVADO DE DOCUMENTOS
+        with st.expander(f"📂 Expediente Digital y Visor de Documentos ({len(docs_c)}/8 en Drive)", expanded=True):
+            c_info, c_docs = st.columns([1.15, 1.35], gap="large")
+            with c_info:
+                st.markdown(f"""
+                **Nombre:** {fila_cand_sel['NOMBRE_CANDIDATO']} | **CC:** {fila_cand_sel['CEDULA'] or 'N/R'}  
+                **Celular:** {fila_cand_sel['TELEFONO'] or 'N/R'} | **Correo:** {exp_c.get('CORREO') or 'N/R'}  
+                **Dirección:** {exp_c.get('DIRECCION') or 'N/R'} ({exp_c.get('BARRIO') or 'Sin barrio'})  
+                **Ciudad / Cliente:** {fila_cand_sel['CIUDAD']} — {fila_cand_sel['CLIENTE']}  
+                **Placa:** {fila_cand_sel['PLACA_VEHICULO'] or 'N/A'} | **Rodamiento:** {exp_c.get('RODAMIENTO') or 'N/R'}  
+                **Tallas:** Camisa `{exp_c.get('TALLA_CAMISA') or '-'}` · Pantalón `{exp_c.get('TALLA_PANTALON') or '-'}` · Botas `{exp_c.get('TALLA_BOTAS') or '-'}` *(Alt: {exp_c.get('ALTURA') or '-'}, Peso: {exp_c.get('PESO') or '-'})*  
+                **Emergencia 1:** {exp_c.get('CONTACTO_EMERG_1') or 'N/R'}  
+                **Emergencia 2:** {exp_c.get('CONTACTO_EMERG_2') or 'N/R'}
+                """)
+            with c_docs:
+                if not docs_c:
+                    st.info("Gestión Humana aún no ha subido documentos a Drive para este candidato.")
+                else:
+                    for dk, dlabel in DOCS_REQUISITOS_GH:
+                        if dk in docs_c:
+                            dinfo = docs_c[dk]
+                            r_d1, r_d2 = st.columns([2.2, 1])
+                            r_d1.markdown(f"✅ **{dlabel}**")
+                            if r_d2.button("👁️ Ver", key=f"ver_{cand_firmar}_{dk}", use_container_width=True):
+                                with st.spinner("⏳ Cargando documento privado desde Drive..."):
+                                    fbytes, fmime, fname = descargar_archivo_privado_drive(dinfo["file_id"])
+                                    st.session_state.doc_preview = {"cand": cand_firmar, "label": dlabel, "bytes": fbytes, "mime": fmime, "name": fname}
+
+            if st.session_state.doc_preview and st.session_state.doc_preview.get("cand") == cand_firmar:
+                dp = st.session_state.doc_preview
+                st.divider()
+                st.markdown(f"**🔎 Vista previa: {dp['label']}** (`{dp['name']}`)")
+                if dp["mime"].startswith("image/"):
+                    st.image(dp["bytes"], use_container_width=True)
+                st.download_button("⬇️ Descargar este archivo", data=dp["bytes"], file_name=dp["name"], mime=dp["mime"], key=f"dl_prev_{cand_firmar}")
+
+        # B. GENERADOR AUTOMÁTICO DEL KIT DE CONTRATACIÓN (.ZIP)
+        with st.expander("📦 Generar Kit de Contratación Automático (Word diligenciados + PDFs)", expanded=False):
+            g1, g2, g3, g4 = st.columns(4)
+            f_ing_dt = pd.to_datetime(fila_cand_sel.get("FECHA_INGRESO"), errors="coerce")
+            g_fing = g1.date_input("Fecha de Ingreso (Contrato)", value=f_ing_dt.date() if not pd.isna(f_ing_dt) else date.today(), key=f"g_fi_{cand_firmar}")
+            g_sal = g2.text_input("Salario Mensual", value="$ 1.750.905", key=f"g_sal_{cand_firmar}")
+            g_aux = g3.text_input("Auxilio de Transporte", value="$ 249.095", key=f"g_aux_{cand_firmar}")
+            g_des = g4.selectbox("Día Descanso (Otrosí)", ["LUNES", "MARTES", "MIÉRCOLES", "JUEVES", "VIERNES", "SÁBADO", "DOMINGO"], index=1, key=f"g_des_{cand_firmar}")
+
+            st.caption("Datos de Tarjeta de Propiedad (para el Contrato de Obra o Labor):")
+            v1, v2, v3, v4 = st.columns(4)
+            v_tipo = v1.text_input("Tipo Vehículo", value="MOTOCICLETA", key=f"v_t_{cand_firmar}")
+            v_mod = v2.text_input("Modelo", value="", key=f"v_m_{cand_firmar}")
+            v_pla = v3.text_input("Placa", value=str(fila_cand_sel.get("PLACA_VEHICULO", "")), key=f"v_p_{cand_firmar}")
+            v_mar = v4.text_input("Marca - Línea", value="", key=f"v_ml_{cand_firmar}")
+            v5, v6, v7, v8 = st.columns(4)
+            v_col = v5.text_input("Color", value="", key=f"v_c_{cand_firmar}")
+            v_cil = v6.text_input("Cilindraje", value="", key=f"v_ci_{cand_firmar}")
+            v_cha = v7.text_input("Chasis", value="", key=f"v_ch_{cand_firmar}")
+            v_mot = v8.text_input("Motor", value="", key=f"v_mo_{cand_firmar}")
+            v9, v10 = st.columns(2)
+            v_lic = v9.text_input("No. Licencia", value=str(fila_cand_sel.get("CEDULA", "")), key=f"v_l_{cand_firmar}")
+            v_pro = v10.text_input("Propietario", value=str(fila_cand_sel.get("NOMBRE_CANDIDATO", "")), key=f"v_pr_{cand_firmar}")
+
+            dia_s = f"{g_fing.day:02d}"
+            mes_s = MESES_ES[g_fing.month]
+            anio_s = str(g_fing.year)
+            reemp = {
+                "{{NOMBRE}}": str(fila_cand_sel["NOMBRE_CANDIDATO"]).strip().upper(),
+                "{{CEDULA}}": str(fila_cand_sel["CEDULA"]).strip(),
+                "{{DIRECCION}}": f"{exp_c.get('DIRECCION', '')} {exp_c.get('BARRIO', '')}".strip() or "N/R",
+                "{{SALARIO}}": g_sal, "{{AUX_TRANSPORTE}}": g_aux, "{{CARGO}}": str(fila_cand_sel["CARGO"]).upper(),
+                "{{CIUDAD}}": str(fila_cand_sel["CIUDAD"]).title(), "{{CIUDAD_MAYUS}}": str(fila_cand_sel["CIUDAD"]).upper(),
+                "{{DIA}}": dia_s, "{{MES}}": mes_s, "{{MES_MAYUS}}": mes_s.upper(), "{{ANIO}}": anio_s,
+                "{{FECHA_INGRESO_LARGA}}": f"{dia_s} de {mes_s} del {anio_s}",
+                "{{FECHA_INGRESO_MAYUS}}": f"{dia_s} DE {mes_s.upper()} DE {anio_s}",
+                "{{FECHA_ENTREGA_LARGA}}": f"{date.today().day:02d} de {MESES_ES[date.today().month]} del {date.today().year}",
+                "{{DIA_DESCANSO}}": g_des,
+                "{{TALLA_CAMISA}}": str(exp_c.get("TALLA_CAMISA", "L") or "L"),
+                "{{TALLA_PANTALON}}": str(exp_c.get("TALLA_PANTALON", "32") or "32"),
+                "{{TALLA_BOTAS}}": str(exp_c.get("TALLA_BOTAS", "40") or "40"),
+                "{{TIPO_VEHICULO}}": v_tipo.upper(), "{{MODELO}}": v_mod.upper(), "{{PLACA}}": v_pla.upper(),
+                "{{MARCA_LINEA}}": v_mar.upper(), "{{COLOR}}": v_col.upper(), "{{CILINDRAJE}}": v_cil.upper(),
+                "{{CHASIS}}": v_cha.upper(), "{{MOTOR}}": v_mot.upper(), "{{LICENCIA}}": v_lic.upper(), "{{PROPIETARIO}}": v_pro.upper()
+            }
+
+            zip_bytes = generar_kit_contratacion_zip(reemp, solo_dotacion=es_prestacion)
+            nombre_zip = f"KIT_{'DOTACION' if es_prestacion else 'CONTRATACION'}_{fila_cand_sel['NOMBRE_CANDIDATO'].replace(' ', '_')}.zip"
+            st.download_button(
+                label="📦 Descargar Acta de Dotación (.ZIP)" if es_prestacion else "📦 Descargar Kit Completo de Contratación (14 Docs .ZIP)",
+                data=zip_bytes,
+                file_name=nombre_zip,
+                mime="application/zip",
+                type="primary",
+                use_container_width=True
+            )
 
         if es_prestacion:
             st.info("📦 **Contrato por Prestación de Servicios:** La fecha de ingreso la coordina directamente el Jefe de Zona. Solo confirma el envío del acta de entrega de dotación.")
@@ -1908,6 +2207,76 @@ def render_tab_afiliaciones():
                         df_af_v["EPS"].astype(str).str.contains(b, case=False, na=False)
                     ]
                 st.dataframe(df_af_v.iloc[::-1], use_container_width=True, hide_index=True)
+
+                if not df_af_v.empty:
+                    st.divider()
+                    st.markdown("#### ✏️ Corregir / Modificar Afiliación Existente")
+                    st.caption("Usa el buscador de arriba para filtrar por nombre o cédula y selecciona el registro a corregir:")
+                    df_af_rec = df_af_v.iloc[::-1].head(100)
+                    id_af_edit = st.selectbox(
+                        "Seleccione registro a modificar:",
+                        options=df_af_rec["ID_AFIL"].tolist(),
+                        format_func=lambda x: f"{x} | {df_af_rec.loc[df_af_rec['ID_AFIL']==x, 'NOMBRE'].values[0]} | CC: {df_af_rec.loc[df_af_rec['ID_AFIL']==x, 'CC'].values[0]} ({df_af_rec.loc[df_af_rec['ID_AFIL']==x, 'ESTADO_TRAMITE'].values[0]})",
+                        key="sel_edit_af_hist"
+                    )
+                    fila_h = df_af_rec[df_af_rec["ID_AFIL"] == id_af_edit].iloc[0]
+
+                    with st.form("form_edit_af_hist"):
+                        h1, h2, h3, h4 = st.columns(4)
+                        h_eps_act = str(fila_h.get("EPS", "")).strip().upper()
+                        eps_opts = EPS_MAESTRO if h_eps_act in EPS_MAESTRO or not h_eps_act else [h_eps_act] + EPS_MAESTRO
+                        h_eps = h1.selectbox("EPS", eps_opts, index=eps_opts.index(h_eps_act) if h_eps_act in eps_opts else 0)
+
+                        h_arl_act = str(fila_h.get("ARL", "SURA")).strip().upper() or "SURA"
+                        arl_opts = ARL_MAESTRO if h_arl_act in ARL_MAESTRO else [h_arl_act] + ARL_MAESTRO
+                        h_arl = h2.selectbox("ARL", arl_opts, index=arl_opts.index(h_arl_act) if h_arl_act in arl_opts else 0)
+
+                        h_afp_act = str(fila_h.get("AFP", "")).strip().upper()
+                        afp_opts = AFP_MAESTRO if h_afp_act in AFP_MAESTRO or not h_afp_act else [h_afp_act] + AFP_MAESTRO
+                        h_afp = h3.selectbox("AFP", afp_opts, index=afp_opts.index(h_afp_act) if h_afp_act in afp_opts else 0)
+
+                        h_caj_act = str(fila_h.get("CAJA", "")).strip().upper()
+                        caj_opts = CAJAS_MAESTRO if h_caj_act in CAJAS_MAESTRO or not h_caj_act else [h_caj_act] + CAJAS_MAESTRO
+                        h_caj = h4.selectbox("Caja de Compensación", caj_opts, index=caj_opts.index(h_caj_act) if h_caj_act in caj_opts else 0)
+
+                        h5, h6, h7 = st.columns([1.4, 1.2, 1.8])
+                        h_est_act = str(fila_h.get("ESTADO_TRAMITE", "")).strip()
+                        est_opts = ESTADOS_AFILIACION_ALEJO if h_est_act in ESTADOS_AFILIACION_ALEJO or not h_est_act else [h_est_act] + ESTADOS_AFILIACION_ALEJO
+                        h_est = h5.selectbox("Estado del Trámite", est_opts, index=est_opts.index(h_est_act) if h_est_act in est_opts else 0)
+
+                        h_dig_act = str(fila_h.get("DIGITADO_NOMINA", "NO")).strip()
+                        dig_opts = DIGITADO_NOMINA_OPCIONES if h_dig_act in DIGITADO_NOMINA_OPCIONES else [h_dig_act] + DIGITADO_NOMINA_OPCIONES
+                        h_dig = h6.selectbox("Creado en Siigo y servicios.sergemsas", dig_opts, index=dig_opts.index(h_dig_act) if h_dig_act in dig_opts else 0)
+
+                        h_nov_act = str(fila_h.get("NOVEDADES", "")).strip() if pd.notna(fila_h.get("NOVEDADES")) else ""
+                        h_nov = h7.text_input("Novedades / Radicado", value=h_nov_act)
+
+                        if st.form_submit_button("💾 Guardar Corrección de Afiliación", type="primary", use_container_width=True):
+                            try:
+                                enviar_post_apps_script({
+                                    "action": "upsert_afiliacion",
+                                    "actor": user["nombre"],
+                                    "id_afil": str(fila_h.get("ID_AFIL", "")).strip(),
+                                    "id_cand": str(fila_h.get("ID_CAND", "")).strip() if pd.notna(fila_h.get("ID_CAND")) else "",
+                                    "id_req": str(fila_h.get("ID_REQ", "")).strip() if pd.notna(fila_h.get("ID_REQ")) else "",
+                                    "cc": str(fila_h.get("CC", "")).strip(),
+                                    "fecha_ingreso": str(fila_h.get("FECHA_INGRESO", "")).strip(),
+                                    "ciudad": str(fila_h.get("CIUDAD", "")).strip(),
+                                    "nombre": str(fila_h.get("NOMBRE", "")).strip(),
+                                    "eps": h_eps,
+                                    "arl": h_arl,
+                                    "afp": h_afp,
+                                    "caja": h_caj,
+                                    "estado_tramite": h_est,
+                                    "digitado_nomina": h_dig,
+                                    "novedades": h_nov.strip()
+                                }, "⏳ Guardando corrección de afiliación...")
+                                limpiar_cache()
+                                st.success(f"✅ Afiliación {id_af_edit} actualizada correctamente.")
+                                time.sleep(1.2)
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"Error actualizando afiliación: {e}")
 
     with sub_tr:
         st.markdown("#### 🔄 Control de Traslados de EPS / AFP")
