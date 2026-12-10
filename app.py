@@ -35,6 +35,14 @@ try:
 except Exception:
     REPORTLAB_OK = False
 
+try:
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter
+    OPENPYXL_OK = True
+except Exception:
+    OPENPYXL_OK = False
+
 # ==============================================================================
 # CONFIGURACIÓN DE PÁGINA E ÍCONO DEL NAVEGADOR
 # ==============================================================================
@@ -1067,6 +1075,204 @@ def generar_reporte_gerencial_pdf(df_vista, filtros_resumen, usuario_nombre):
     doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
     return buf.getvalue()
 
+def generar_reporte_gerencial_excel(df_vista, filtros_resumen, usuario_nombre):
+    """Genera un archivo Excel (.xlsx) gerencial con 2 hojas: KPIs_Gerenciales y Detalle_Vacantes."""
+    wb = openpyxl.Workbook()
+
+    # Estilos corporativos SERGEM
+    fill_dark = PatternFill("solid", fgColor="1E293B")
+    fill_red = PatternFill("solid", fgColor="D90429")
+    fill_sub = PatternFill("solid", fgColor="F1F5F9")
+    fill_kpi = PatternFill("solid", fgColor="FFF1F2")
+    font_title = Font(name="Calibri", size=14, bold=True, color="FFFFFF")
+    font_sub = Font(name="Calibri", size=9.5, italic=True, color="475569")
+    font_sec = Font(name="Calibri", size=11, bold=True, color="0F172A")
+    font_th = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+    font_bold = Font(name="Calibri", size=10, bold=True, color="0F172A")
+    font_kpi_val = Font(name="Calibri", size=15, bold=True, color="D90429")
+    font_norm = Font(name="Calibri", size=10, color="1E293B")
+    thin = Side(border_style="thin", color="CBD5E1")
+    border_all = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+    df_calc = df_vista.copy()
+    vig = df_calc[df_calc["ESTADO"].isin(["Activa", "Contratación"])]
+    df_kpi_base = vig if not vig.empty else df_calc
+
+    # ==========================================================================
+    # HOJA 1: KPIs_Gerenciales
+    # ==========================================================================
+    ws_kpi = wb.active
+    ws_kpi.title = "KPIs_Gerenciales"
+    ws_kpi.views.sheetView[0].showGridLines = True
+
+    ws_kpi.merge_cells("A1:E1")
+    ws_kpi["A1"] = "SERGEM MENSAJERÍA S.A.S. — INFORME GERENCIAL DE REQUERIMIENTOS"
+    ws_kpi["A1"].font = font_title
+    ws_kpi["A1"].fill = fill_dark
+    ws_kpi["A1"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
+    ws_kpi.row_dimensions[1].height = 28
+
+    ahora_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+    ws_kpi.merge_cells("A2:E2")
+    ws_kpi["A2"] = f"Generado: {ahora_str} | Por: {html.unescape(limpiar_texto_pdf(usuario_nombre))} | Filtros: {html.unescape(limpiar_texto_pdf(filtros_resumen))}"
+    ws_kpi["A2"].font = font_sub
+    ws_kpi.row_dimensions[2].height = 18
+
+    # Tarjetas KPI resumen
+    n_sol = len(df_calc)
+    n_urg = len(vig[vig["ORDEN_PRIO"] <= 3])
+    n_pend_gh = int(vig["PENDIENTES_GH"].sum()) if not vig.empty else 0
+    n_firma = int(vig["EN_FIRMA"].sum()) if not vig.empty else 0
+    n_pend_tot = int(vig["PENDIENTES"].sum()) if not vig.empty else 0
+    n_contr = int(df_calc["CONTRATADOS"].sum()) if not df_calc.empty else 0
+
+    kpis_top = [
+        ("Solicitudes en Vista", n_sol),
+        ("Urgentes / Vencidas", n_urg),
+        ("Pendientes por Conseguir (GH)", n_pend_gh),
+        ("En Firma (Contratación)", n_firma),
+        ("Total Cupos por Ingresar", n_pend_tot),
+    ]
+    for idx_k, (lbl_k, val_k) in enumerate(kpis_top, start=1):
+        c_lbl = ws_kpi.cell(row=4, column=idx_k, value=lbl_k)
+        c_lbl.font = font_th
+        c_lbl.fill = fill_red if idx_k in (2, 5) else fill_dark
+        c_lbl.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        c_lbl.border = border_all
+
+        c_val = ws_kpi.cell(row=5, column=idx_k, value=val_k)
+        c_val.font = font_kpi_val
+        c_val.fill = fill_kpi
+        c_val.alignment = Alignment(horizontal="center", vertical="center")
+        c_val.border = border_all
+    ws_kpi.row_dimensions[4].height = 26
+    ws_kpi.row_dimensions[5].height = 26
+
+    # Función auxiliar para escribir tablas de desglose en la hoja KPIs
+    fila_actual = 7
+    def escribir_bloque_kpi(titulo_bloque, col_grp, nombre_col_1):
+        nonlocal fila_actual
+        ws_kpi.cell(row=fila_actual, column=1, value=titulo_bloque).font = font_sec
+        fila_actual += 1
+
+        headers_b = [nombre_col_1, "Solicitudes", "Pend. GH", "En Firma", "Total Pend."]
+        for ci, h_txt in enumerate(headers_b, start=1):
+            c = ws_kpi.cell(row=fila_actual, column=ci, value=h_txt)
+            c.font = font_th
+            c.fill = fill_dark
+            c.alignment = Alignment(horizontal="center" if ci > 1 else "left", vertical="center")
+            c.border = border_all
+        ws_kpi.row_dimensions[fila_actual].height = 20
+        fila_actual += 1
+
+        if not df_kpi_base.empty and col_grp in df_kpi_base.columns:
+            grp = (
+                df_kpi_base.groupby(col_grp, as_index=False)
+                .agg(SOL=("ID_REQ", "count"), GH=("PENDIENTES_GH", "sum"), FIR=("EN_FIRMA", "sum"), TOT=("PENDIENTES", "sum"))
+                .sort_values(by=["TOT", "GH", "SOL"], ascending=[False, False, False])
+            )
+            fila_ini_datos = fila_actual
+            for _, r in grp.iterrows():
+                vals_r = [
+                    html.unescape(limpiar_texto_pdf(r[col_grp])),
+                    int(r["SOL"]), int(r["GH"]), int(r["FIR"]), int(r["TOT"])
+                ]
+                for ci, val in enumerate(vals_r, start=1):
+                    c = ws_kpi.cell(row=fila_actual, column=ci, value=val)
+                    c.font = font_bold if ci == 5 else font_norm
+                    c.alignment = Alignment(horizontal="center" if ci > 1 else "left", vertical="center")
+                    c.border = border_all
+                fila_actual += 1
+
+            # Fila de Total con fórmulas SUM
+            fila_fin_datos = fila_actual - 1
+            if fila_fin_datos >= fila_ini_datos:
+                ws_kpi.cell(row=fila_actual, column=1, value="TOTAL").font = font_bold
+                ws_kpi.cell(row=fila_actual, column=1).fill = fill_sub
+                ws_kpi.cell(row=fila_actual, column=1).border = border_all
+                for ci in range(2, 6):
+                    col_ltr = get_column_letter(ci)
+                    c_tot = ws_kpi.cell(row=fila_actual, column=ci, value=f"=SUM({col_ltr}{fila_ini_datos}:{col_ltr}{fila_fin_datos})")
+                    c_tot.font = font_bold
+                    c_tot.fill = fill_sub
+                    c_tot.alignment = Alignment(horizontal="center", vertical="center")
+                    c_tot.border = border_all
+                fila_actual += 1
+        fila_actual += 2
+
+    escribir_bloque_kpi("1. DESGLOSE POR TIPO DE VEHÍCULO / PERFIL", "CATEGORIA_UNIFICADA", "Tipo de Vehículo / Perfil")
+    escribir_bloque_kpi("2. DESGLOSE POR CIUDAD", "CIUDAD", "Ciudad")
+    escribir_bloque_kpi("3. DESGLOSE POR CLIENTE", "CLIENTE", "Cliente")
+    escribir_bloque_kpi("4. DESGLOSE POR JEFE DE ZONA (SOLICITANTE)", "SOLICITANTE", "Jefe de Zona")
+
+    # Anchos de columna Hoja KPIs
+    for col_i, w_val in enumerate([34, 18, 22, 18, 22], start=1):
+        ws_kpi.column_dimensions[get_column_letter(col_i)].width = w_val
+
+    # ==========================================================================
+    # HOJA 2: Detalle_Vacantes
+    # ==========================================================================
+    ws_det = wb.create_sheet(title="Detalle_Vacantes")
+    cols_det_map = [
+        ("PRIORIDAD", "Prioridad"),
+        ("ID_REQ", "ID"),
+        ("FECHA_SOLICITUD", "F. Solicitud"),
+        ("FECHA_OBJETIVO", "F. Ingreso"),
+        ("ESTADO", "Estado"),
+        ("SOLICITANTE", "Jefe de Zona"),
+        ("REGIONAL", "Regional"),
+        ("CIUDAD", "Ciudad"),
+        ("CLIENTE", "Cliente"),
+        ("CARGO", "Cargo"),
+        ("VEHICULO", "Vehículo"),
+        ("CONTRATO", "Tipo Contrato"),
+        ("CANTIDAD", "Solicitados"),
+        ("CONTRATADOS", "Contratados"),
+        ("EN_FIRMA", "En Firma"),
+        ("PENDIENTES_GH", "Pend. GH"),
+        ("PENDIENTES", "Total Pend."),
+        ("PERSONAL_CUBIERTO", "Avance / Persona"),
+        ("ANALISTA_GH", "Analista GH"),
+        ("OBSERVACIONES", "Observaciones")
+    ]
+
+    for ci, (_, h_lbl) in enumerate(cols_det_map, start=1):
+        c = ws_det.cell(row=1, column=ci, value=h_lbl)
+        c.font = font_th
+        c.fill = fill_dark
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.border = border_all
+    ws_det.row_dimensions[1].height = 22
+    ws_det.freeze_panes = "A2"
+
+    num_cols = {"CANTIDAD", "CONTRATADOS", "EN_FIRMA", "PENDIENTES_GH", "PENDIENTES"}
+    for ri, (_, row_d) in enumerate(df_calc.iterrows(), start=2):
+        for ci, (col_k, _) in enumerate(cols_det_map, start=1):
+            raw_v = row_d.get(col_k, "")
+            if col_k in num_cols:
+                val = int(raw_v) if pd.notna(raw_v) and str(raw_v).strip() != "" else 0
+            else:
+                val = html.unescape(limpiar_texto_pdf(raw_v))
+            c = ws_det.cell(row=ri, column=ci, value=val)
+            c.font = font_norm
+            c.alignment = Alignment(horizontal="center" if col_k in num_cols else "left", vertical="center")
+            c.border = border_all
+
+    # Autofiltro y ajuste automático de anchos
+    last_col_ltr = get_column_letter(len(cols_det_map))
+    ws_det.auto_filter.ref = f"A1:{last_col_ltr}{len(df_calc) + 1}"
+    for ci, (col_k, h_lbl) in enumerate(cols_det_map, start=1):
+        max_len = len(h_lbl)
+        for ri in range(2, min(len(df_calc) + 2, 100)):
+            v_str = str(ws_det.cell(row=ri, column=ci).value or "")
+            if len(v_str) > max_len:
+                max_len = len(v_str)
+        ws_det.column_dimensions[get_column_letter(ci)].width = min(max(max_len + 3, 12), 42)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
 @st.cache_data(ttl=20, show_spinner=False)
 def cargar_datos():
     url = get_apps_script_url()
@@ -1678,37 +1884,50 @@ def render_tab_tablero():
         }
     )
 
-    # Exportación Gerencial a PDF (KPIs + Gráficos + Tabla filtrada)
+    # Exportación Gerencial a Excel y PDF (KPIs + Gráficos + Tabla filtrada)
     if not df_vista.empty:
-        c_pdf1, c_pdf2 = st.columns([2.6, 1.4])
-        c_pdf1.caption("💡 Aplica cualquier filtro arriba (Estado, Vehículo, Jefe de Zona o Ciudad) y exporta el informe gerencial con KPIs y tabla detallada.")
-        with c_pdf2:
-            if REPORTLAB_OK:
-                partes_filt = []
-                if filtro_estado:
-                    partes_filt.append("Estados: " + ", ".join(filtro_estado))
-                if filtro_categoria:
-                    partes_filt.append("Perfil: " + ", ".join(filtro_categoria))
-                if filtro_jefe:
-                    partes_filt.append("Jefe: " + ", ".join(filtro_jefe))
-                if filtro_ciudad:
-                    partes_filt.append(f"Búsqueda: '{filtro_ciudad}'")
-                if st.session_state.kpi_filtro_activo != "TODOS":
-                    partes_filt.append(f"KPI: {st.session_state.kpi_filtro_activo}")
-                filtros_txt = " | ".join(partes_filt) if partes_filt else "Todas las vacantes visibles"
+        partes_filt = []
+        if filtro_estado:
+            partes_filt.append("Estados: " + ", ".join(filtro_estado))
+        if filtro_categoria:
+            partes_filt.append("Perfil: " + ", ".join(filtro_categoria))
+        if filtro_jefe:
+            partes_filt.append("Jefe: " + ", ".join(filtro_jefe))
+        if filtro_ciudad:
+            partes_filt.append(f"Búsqueda: '{filtro_ciudad}'")
+        if st.session_state.kpi_filtro_activo != "TODOS":
+            partes_filt.append(f"KPI: {st.session_state.kpi_filtro_activo}")
+        filtros_txt = " | ".join(partes_filt) if partes_filt else "Todas las vacantes visibles"
 
+        st.caption("💡 Aplica cualquier filtro arriba (Estado, Vehículo, Jefe de Zona o Ciudad) y exporta el informe gerencial con KPIs y tabla detallada:")
+        c_exp1, c_exp2 = st.columns(2)
+        with c_exp1:
+            if OPENPYXL_OK:
+                xlsx_bytes = generar_reporte_gerencial_excel(df_vista, filtros_txt, user["nombre"])
+                st.download_button(
+                    label="📗 Exportar Informe Gerencial a Excel (KPIs + Tabla .XLSX)",
+                    data=xlsx_bytes,
+                    file_name=f"INFORME_GERENCIAL_SERGEM_{date.today().strftime('%Y%m%d')}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    type="primary",
+                    use_container_width=True,
+                    key="btn_dl_xlsx_gerencial"
+                )
+            else:
+                st.warning("Para habilitar Excel, agrega `openpyxl` en `requirements.txt`.")
+        with c_exp2:
+            if REPORTLAB_OK:
                 pdf_bytes = generar_reporte_gerencial_pdf(df_vista, filtros_txt, user["nombre"])
                 st.download_button(
-                    label="📊 Exportar Informe Gerencial (KPIs + Tabla .PDF)",
+                    label="📕 Exportar Informe Gerencial a PDF (KPIs + Gráficos .PDF)",
                     data=pdf_bytes,
                     file_name=f"INFORME_GERENCIAL_SERGEM_{date.today().strftime('%Y%m%d')}.pdf",
                     mime="application/pdf",
-                    type="primary",
                     use_container_width=True,
                     key="btn_dl_pdf_gerencial"
                 )
             else:
-                st.warning("Para habilitar el informe PDF, agrega `reportlab` en `requirements.txt`.")
+                st.warning("Para habilitar PDF, agrega `reportlab` en `requirements.txt`.")
 
     if puede_editar_contrato:
         with st.expander("📝 Definir o Actualizar Tipo de Contrato de una Solicitud (Gerencia / Julieth)"):
