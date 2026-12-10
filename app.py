@@ -572,9 +572,9 @@ def comprimir_archivo_para_drive(uploaded_file):
             img = Image.open(io.BytesIO(raw_bytes))
             if img.mode in ("RGBA", "P"):
                 img = img.convert("RGB")
-            img.thumbnail((1600, 1600))
+            img.thumbnail((1280, 1280))
             buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=78, optimize=True)
+            img.save(buf, format="JPEG", quality=72, optimize=True)
             raw_bytes = buf.getvalue()
             mime = "image/jpeg"
             if not fname.lower().endswith(".jpg"):
@@ -599,7 +599,7 @@ def preparar_archivos_para_drive(uploaded_files):
         raise ValueError("La librería de imágenes (Pillow) no está disponible para unir las fotos.")
 
     imgs = []
-    target_w = 1400
+    target_w = 1200
     for uf in uploaded_files:
         im = Image.open(io.BytesIO(uf.getvalue()))
         if im.mode in ("RGBA", "P"):
@@ -623,7 +623,7 @@ def preparar_archivos_para_drive(uploaded_files):
         y_offset += im.height + sep
 
     buf = io.BytesIO()
-    canvas.save(buf, format="JPEG", quality=78, optimize=True)
+    canvas.save(buf, format="JPEG", quality=72, optimize=True)
     raw_bytes = buf.getvalue()
     base_name = os.path.splitext(uploaded_files[0].name)[0]
     return base64.b64encode(raw_bytes).decode("utf-8"), "image/jpeg", f"{base_name}_unido.jpg"
@@ -903,6 +903,10 @@ if "kpi_filtro_activo" not in st.session_state:
     st.session_state.kpi_filtro_activo = "TODOS"
 if "doc_preview" not in st.session_state:
     st.session_state.doc_preview = None
+if "exp_open_cand" not in st.session_state:
+    st.session_state.exp_open_cand = None
+if "docs_local_cache" not in st.session_state:
+    st.session_state.docs_local_cache = {}
 
 if st.session_state.usuario_actual is None and "session" in st.query_params:
     usuario_recuperado = validar_token_sesion(st.query_params["session"], usuarios_activos)
@@ -1018,6 +1022,8 @@ with st.sidebar:
         st.session_state.ultimo_hist_visto = None
         st.session_state.kpi_filtro_activo = "TODOS"
         st.session_state.doc_preview = None
+        st.session_state.exp_open_cand = None
+        st.session_state.docs_local_cache = {}
         if "session" in st.query_params:
             del st.query_params["session"]
         st.rerun()
@@ -1799,13 +1805,17 @@ def render_tab_gestion_humana():
                             docs_up = json.loads(exp_row.get("DOCS_JSON", "{}") or "{}")
                         except Exception:
                             docs_up = {}
+                        # Mezclar con caché local instantánea (evita recargar las 7 hojas de Sheets tras cada archivo)
+                        if cid in st.session_state.docs_local_cache:
+                            docs_up.update(st.session_state.docs_local_cache[cid])
 
                         docs_req_cand = obtener_docs_requeridos(datos_actuales.get("CARGO", ""), datos_actuales.get("VEHICULO", ""))
                         docs_oblig_cand = [d for d in docs_req_cand if d[0] not in DOCS_OPCIONALES_KEYS]
                         cargados_req = [d for d in docs_req_cand if d[0] in docs_up]
                         faltantes_oblig = [d[1] for d in docs_oblig_cand if d[0] not in docs_up]
 
-                        with st.expander(f"📋 Ficha de Ingreso y Documentos para Contratación ({len(cargados_req)}/{len(docs_req_cand)} cargados)"):
+                        abrir_exp = (st.session_state.get("exp_open_cand") == cid)
+                        with st.expander(f"📋 Ficha de Ingreso y Documentos para Contratación ({len(cargados_req)}/{len(docs_req_cand)} cargados)", expanded=abrir_exp):
                             if faltantes_oblig:
                                 st.warning(f"⚠️ **Documentos obligatorios pendientes ({len(faltantes_oblig)}):** " + ", ".join(faltantes_oblig))
                             else:
@@ -1849,9 +1859,9 @@ def render_tab_gestion_humana():
                                         "contacto_emerg_1": e_c1.strip(),
                                         "contacto_emerg_2": e_c2.strip()
                                     }, "⏳ Guardando ficha de ingreso...")
+                                    st.session_state.exp_open_cand = cid
                                     limpiar_cache()
-                                    st.success("✅ Ficha de ingreso guardada.")
-                                    time.sleep(0.8)
+                                    st.toast("✅ Ficha de ingreso guardada.", icon="💾")
                                     st.rerun()
 
                             st.markdown("**📎 Subir Documentos a Google Drive (puedes elegir 1 archivo o varias fotos de un mismo documento y el sistema las une automáticamente · PDFs máx. 10 MB):**")
@@ -1890,7 +1900,7 @@ def render_tab_gestion_humana():
                                     if st.button(lbl_btn_up, key=f"btn_up_{cid}", type="primary", use_container_width=True):
                                         try:
                                             b64_str, mime_f, fname_f = preparar_archivos_para_drive(up_files)
-                                            enviar_post_apps_script({
+                                            res_up = enviar_post_apps_script({
                                                 "action": "upload_doc_candidato",
                                                 "actor": user["nombre"],
                                                 "id_cand": cid,
@@ -1902,10 +1912,14 @@ def render_tab_gestion_humana():
                                                 "mimeType": mime_f,
                                                 "base64": b64_str
                                             }, f"⏳ Subiendo {dict(docs_req_cand)[doc_k_sel]} a Drive...")
+                                            st.session_state.exp_open_cand = cid
                                             st.session_state[nonce_key] += 1
-                                            limpiar_cache()
-                                            st.success("✅ Documento guardado en Drive.")
-                                            time.sleep(0.8)
+                                            st.session_state.docs_local_cache.setdefault(cid, {})[doc_k_sel] = {
+                                                "file_id": res_up.get("file_id", ""),
+                                                "name": f"{doc_k_sel}_{fname_f}",
+                                                "mimeType": mime_f
+                                            }
+                                            st.toast(f"✅ {dict(docs_req_cand)[doc_k_sel]} guardado en Drive.", icon="☁️")
                                             st.rerun()
                                         except Exception as e:
                                             st.error(f"❌ No se pudo subir el documento: {e}")
@@ -1919,6 +1933,7 @@ def render_tab_gestion_humana():
                                         gh_d1, gh_d2 = st.columns([2.2, 1])
                                         gh_d1.markdown(f"✅ **{dlabel}**")
                                         if gh_d2.button("👁️ Ver", key=f"ver_gh_{cid}_{dk}", use_container_width=True):
+                                            st.session_state.exp_open_cand = cid
                                             try:
                                                 with st.spinner("⏳ Cargando documento desde Drive..."):
                                                     fbytes, fmime, fname = descargar_archivo_privado_drive(dinfo["file_id"])
