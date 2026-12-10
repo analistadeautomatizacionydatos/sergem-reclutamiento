@@ -909,31 +909,39 @@ def generar_reporte_gerencial_pdf(df_vista, filtros_resumen, usuario_nombre):
 
     df_kpi_base = vig if not vig.empty else df_calc
 
-    def tabla_resumen(df_src, col_grp, titulo_col, max_filas=8, col_w_name=2.45):
+    def tabla_resumen(df_src, col_grp, titulo_col, max_filas=8, col_w_name=2.05):
         if df_src.empty or col_grp not in df_src.columns:
-            return Table([[Paragraph("Sin datos", st_cell)]], colWidths=[4.9 * inch])
+            return Table([[Paragraph("Sin datos", st_cell)]], colWidths=[4.95 * inch])
         grp = (
             df_src.groupby(col_grp, as_index=False)
-            .agg(SOL=("ID_REQ", "count"), GH=("PENDIENTES_GH", "sum"), FIR=("EN_FIRMA", "sum"), TOT=("PENDIENTES", "sum"))
-            .sort_values(by=["TOT", "GH", "SOL"], ascending=[False, False, False])
+            .agg(
+                REQS=("ID_REQ", "count"),
+                CUPOS=("CANTIDAD", "sum"),
+                GH=("PENDIENTES_GH", "sum"),
+                FIR=("EN_FIRMA", "sum"),
+                TOT=("PENDIENTES", "sum")
+            )
+            .sort_values(by=["TOT", "GH", "CUPOS"], ascending=[False, False, False])
         )
         grp = grp.head(max_filas)
         rows = [[
             Paragraph(titulo_col, st_th),
-            Paragraph("Req.", st_th),
+            Paragraph("Reqs.", st_th),
+            Paragraph("Cupos Solic.", st_th),
             Paragraph("Pend. GH", st_th),
             Paragraph("Firma", st_th),
             Paragraph("Tot. Pend.", st_th),
         ]]
         for _, r in grp.iterrows():
             rows.append([
-                Paragraph(limpiar_texto_pdf(r[col_grp])[:34], st_cell),
-                Paragraph(str(int(r["SOL"])), st_cell),
+                Paragraph(limpiar_texto_pdf(r[col_grp])[:30], st_cell),
+                Paragraph(str(int(r["REQS"])), st_cell),
+                Paragraph(str(int(r["CUPOS"])), st_cell),
                 Paragraph(str(int(r["GH"])), st_cell),
                 Paragraph(str(int(r["FIR"])), st_cell),
                 Paragraph(f"<b>{int(r['TOT'])}</b>", st_cell_b),
             ])
-        t = Table(rows, colWidths=[col_w_name * inch, 0.52 * inch, 0.68 * inch, 0.55 * inch, 0.72 * inch])
+        t = Table(rows, colWidths=[col_w_name * inch, 0.46 * inch, 0.68 * inch, 0.60 * inch, 0.50 * inch, 0.66 * inch])
         t.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), c_slate),
             ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, c_bg_light]),
@@ -1105,7 +1113,7 @@ def generar_reporte_gerencial_excel(df_vista, filtros_resumen, usuario_nombre):
     ws_kpi.title = "KPIs_Gerenciales"
     ws_kpi.views.sheetView[0].showGridLines = True
 
-    ws_kpi.merge_cells("A1:E1")
+    ws_kpi.merge_cells("A1:F1")
     ws_kpi["A1"] = "SERGEM MENSAJERÍA S.A.S. — INFORME GERENCIAL DE REQUERIMIENTOS"
     ws_kpi["A1"].font = font_title
     ws_kpi["A1"].fill = fill_dark
@@ -1113,13 +1121,14 @@ def generar_reporte_gerencial_excel(df_vista, filtros_resumen, usuario_nombre):
     ws_kpi.row_dimensions[1].height = 28
 
     ahora_str = datetime.now().strftime("%Y-%m-%d %H:%M")
-    ws_kpi.merge_cells("A2:E2")
+    ws_kpi.merge_cells("A2:F2")
     ws_kpi["A2"] = f"Generado: {ahora_str} | Por: {html.unescape(limpiar_texto_pdf(usuario_nombre))} | Filtros: {html.unescape(limpiar_texto_pdf(filtros_resumen))}"
     ws_kpi["A2"].font = font_sub
     ws_kpi.row_dimensions[2].height = 18
 
     # Tarjetas KPI resumen
     n_sol = len(df_calc)
+    n_cupos_sol = int(df_kpi_base["CANTIDAD"].sum()) if not df_kpi_base.empty else 0
     n_urg = len(vig[vig["ORDEN_PRIO"] <= 3])
     n_pend_gh = int(vig["PENDIENTES_GH"].sum()) if not vig.empty else 0
     n_firma = int(vig["EN_FIRMA"].sum()) if not vig.empty else 0
@@ -1127,7 +1136,8 @@ def generar_reporte_gerencial_excel(df_vista, filtros_resumen, usuario_nombre):
     n_contr = int(df_calc["CONTRATADOS"].sum()) if not df_calc.empty else 0
 
     kpis_top = [
-        ("Solicitudes en Vista", n_sol),
+        ("Reqs. en Vista", n_sol),
+        ("Cupos Solicitados", n_cupos_sol),
         ("Urgentes / Vencidas", n_urg),
         ("Pendientes por Conseguir (GH)", n_pend_gh),
         ("En Firma (Contratación)", n_firma),
@@ -1136,7 +1146,7 @@ def generar_reporte_gerencial_excel(df_vista, filtros_resumen, usuario_nombre):
     for idx_k, (lbl_k, val_k) in enumerate(kpis_top, start=1):
         c_lbl = ws_kpi.cell(row=4, column=idx_k, value=lbl_k)
         c_lbl.font = font_th
-        c_lbl.fill = fill_red if idx_k in (2, 5) else fill_dark
+        c_lbl.fill = fill_red if idx_k in (3, 6) else fill_dark
         c_lbl.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
         c_lbl.border = border_all
 
@@ -1155,7 +1165,7 @@ def generar_reporte_gerencial_excel(df_vista, filtros_resumen, usuario_nombre):
         ws_kpi.cell(row=fila_actual, column=1, value=titulo_bloque).font = font_sec
         fila_actual += 1
 
-        headers_b = [nombre_col_1, "Solicitudes", "Pend. GH", "En Firma", "Total Pend."]
+        headers_b = [nombre_col_1, "Reqs.", "Cupos Solic.", "Pend. GH", "En Firma", "Total Pend."]
         for ci, h_txt in enumerate(headers_b, start=1):
             c = ws_kpi.cell(row=fila_actual, column=ci, value=h_txt)
             c.font = font_th
@@ -1168,18 +1178,24 @@ def generar_reporte_gerencial_excel(df_vista, filtros_resumen, usuario_nombre):
         if not df_kpi_base.empty and col_grp in df_kpi_base.columns:
             grp = (
                 df_kpi_base.groupby(col_grp, as_index=False)
-                .agg(SOL=("ID_REQ", "count"), GH=("PENDIENTES_GH", "sum"), FIR=("EN_FIRMA", "sum"), TOT=("PENDIENTES", "sum"))
-                .sort_values(by=["TOT", "GH", "SOL"], ascending=[False, False, False])
+                .agg(
+                    REQS=("ID_REQ", "count"),
+                    CUPOS=("CANTIDAD", "sum"),
+                    GH=("PENDIENTES_GH", "sum"),
+                    FIR=("EN_FIRMA", "sum"),
+                    TOT=("PENDIENTES", "sum")
+                )
+                .sort_values(by=["TOT", "GH", "CUPOS"], ascending=[False, False, False])
             )
             fila_ini_datos = fila_actual
             for _, r in grp.iterrows():
                 vals_r = [
                     html.unescape(limpiar_texto_pdf(r[col_grp])),
-                    int(r["SOL"]), int(r["GH"]), int(r["FIR"]), int(r["TOT"])
+                    int(r["REQS"]), int(r["CUPOS"]), int(r["GH"]), int(r["FIR"]), int(r["TOT"])
                 ]
                 for ci, val in enumerate(vals_r, start=1):
                     c = ws_kpi.cell(row=fila_actual, column=ci, value=val)
-                    c.font = font_bold if ci == 5 else font_norm
+                    c.font = font_bold if ci == 6 else font_norm
                     c.alignment = Alignment(horizontal="center" if ci > 1 else "left", vertical="center")
                     c.border = border_all
                 fila_actual += 1
@@ -1190,7 +1206,7 @@ def generar_reporte_gerencial_excel(df_vista, filtros_resumen, usuario_nombre):
                 ws_kpi.cell(row=fila_actual, column=1, value="TOTAL").font = font_bold
                 ws_kpi.cell(row=fila_actual, column=1).fill = fill_sub
                 ws_kpi.cell(row=fila_actual, column=1).border = border_all
-                for ci in range(2, 6):
+                for ci in range(2, 7):
                     col_ltr = get_column_letter(ci)
                     c_tot = ws_kpi.cell(row=fila_actual, column=ci, value=f"=SUM({col_ltr}{fila_ini_datos}:{col_ltr}{fila_fin_datos})")
                     c_tot.font = font_bold
@@ -1206,7 +1222,7 @@ def generar_reporte_gerencial_excel(df_vista, filtros_resumen, usuario_nombre):
     escribir_bloque_kpi("4. DESGLOSE POR JEFE DE ZONA (SOLICITANTE)", "SOLICITANTE", "Jefe de Zona")
 
     # Anchos de columna Hoja KPIs
-    for col_i, w_val in enumerate([34, 18, 22, 18, 22], start=1):
+    for col_i, w_val in enumerate([34, 15, 18, 22, 18, 22], start=1):
         ws_kpi.column_dimensions[get_column_letter(col_i)].width = w_val
 
     # ==========================================================================
