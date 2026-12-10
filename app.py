@@ -309,7 +309,7 @@ CLIENTES_MAESTRO = [
     "Grupo Éxito", "Carulla", "Surtimax", "Super Inter", "Olímpica",
     "Cañaveral", "Constructora Bolívar", "BIOS", "Surtifamiliar",
     "Agromercado", "Notaría 7", "Unidosis", "Buñuelos San Lucas",
-    "Supernumerario / Varios", "Otro (Especificar en observaciones)"
+    "Supernumerario / Varios", "Otro (Especificar más adelante)"
 ]
 
 CARGOS_MAESTRO = [
@@ -2196,10 +2196,23 @@ def render_tab_nueva_solicitud():
             key="ns_ciu_otra"
         ).strip().title()
 
+    # Construir lista dinámica: catálogo base + clientes nuevos ya guardados en Google Sheets
+    clientes_base = [c for c in CLIENTES_MAESTRO if not c.startswith("Otro (")]
+    clientes_seen = {c.strip().lower() for c in clientes_base}
+    clientes_extra = []
+    if not df_req_global.empty and "CLIENTE" in df_req_global.columns:
+        for val_c in df_req_global["CLIENTE"].dropna().astype(str):
+            vc = val_c.strip()
+            vc_low = vc.lower()
+            if vc and not vc_low.startswith("otro (") and vc_low not in clientes_seen:
+                clientes_extra.append(vc)
+                clientes_seen.add(vc_low)
+    clientes_opciones = clientes_base + sorted(clientes_extra) + ["Otro (Especificar más adelante)"]
+
     c_a, c_b, c_c = st.columns(3)
     cli_prev = prev.get("cliente_sel", prev.get("cliente"))
-    idx_cli = CLIENTES_MAESTRO.index(cli_prev) if cli_prev in CLIENTES_MAESTRO else 0
-    cliente_sel = c_a.selectbox("Cliente / Operación *", CLIENTES_MAESTRO, index=idx_cli, key="ns_cli")
+    idx_cli = clientes_opciones.index(cli_prev) if cli_prev in clientes_opciones else 0
+    cliente_sel = c_a.selectbox("Cliente / Operación *", clientes_opciones, index=idx_cli, key="ns_cli")
 
     car_prev = prev.get("cargo")
     idx_car = CARGOS_MAESTRO.index(car_prev) if car_prev in CARGOS_MAESTRO else 0
@@ -2210,7 +2223,7 @@ def render_tab_nueva_solicitud():
     vehiculo = c_c.selectbox("Vehículo Requerido *", VEHICULOS_MAESTRO, index=idx_veh, key="ns_veh")
 
     cliente = cliente_sel
-    if cliente_sel == "Otro (Especificar en observaciones)":
+    if cliente_sel == "Otro (Especificar más adelante)":
         cliente = st.text_input(
             "Especifique el nombre del Cliente *",
             value=prev.get("cliente_otro", ""),
@@ -2271,7 +2284,7 @@ def render_tab_nueva_solicitud():
                     "ciudad_otra": ciudad_final if ciudad_sel == "Otra ciudad" else "",
                     "cliente": cliente,
                     "cliente_sel": cliente_sel,
-                    "cliente_otro": cliente if cliente_sel == "Otro (Especificar en observaciones)" else "",
+                    "cliente_otro": cliente if cliente_sel == "Otro (Especificar más adelante)" else "",
                     "cargo": cargo,
                     "vehiculo": vehiculo,
                     "placa_van": placa_van_sel,
