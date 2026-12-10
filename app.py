@@ -1,4 +1,5 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import pandas as pd
 import requests
 from datetime import datetime, date, timedelta
@@ -629,18 +630,56 @@ def preparar_archivos_para_drive(uploaded_files):
     return base64.b64encode(raw_bytes).decode("utf-8"), "image/jpeg", f"{base_name}_unido.jpg"
 
 def mostrar_vista_previa_documento(dp):
-    """Muestra imágenes o PDFs directamente en pantalla sin obligar a descargarlos."""
+    """Muestra imágenes o PDFs directamente en pantalla sin obligar a descargarlos (PDF.js evita bloqueo de Chrome)."""
     mime = str(dp.get("mime", "")).lower()
     fname = str(dp.get("name", "")).lower()
     if mime.startswith("image/") or fname.endswith((".jpg", ".jpeg", ".png")):
         st.image(dp["bytes"], width=480)
     elif mime == "application/pdf" or fname.endswith(".pdf"):
         b64_pdf = base64.b64encode(dp["bytes"]).decode("utf-8")
-        st.markdown(
-            f'<iframe src="data:application/pdf;base64,{b64_pdf}" width="100%" height="620" '
-            f'type="application/pdf" style="border: 1px solid #CBD5E1; border-radius: 8px;"></iframe>',
-            unsafe_allow_html=True
-        )
+        pdf_html = f"""
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+            <style>
+                body {{ margin: 0; padding: 10px; background: #F1F5F9; font-family: sans-serif; text-align: center; }}
+                canvas {{ display: block; margin: 0 auto 12px auto; box-shadow: 0 2px 8px rgba(0,0,0,0.12); background: #FFF; max-width: 100%; height: auto; }}
+                #status {{ color: #475569; font-size: 13px; margin-bottom: 8px; }}
+            </style>
+        </head>
+        <body>
+            <div id="status">⏳ Renderizando documento PDF...</div>
+            <div id="pdf-container"></div>
+            <script>
+                pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+                const raw = atob("{b64_pdf}");
+                const uint8Array = new Uint8Array(raw.length);
+                for (let i = 0; i < raw.length; i++) uint8Array[i] = raw.charCodeAt(i);
+
+                pdfjsLib.getDocument({{ data: uint8Array }}).promise.then(function(pdf) {{
+                    document.getElementById('status').innerText = '📄 ' + pdf.numPages + ' página(s)';
+                    const container = document.getElementById('pdf-container');
+                    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {{
+                        pdf.getPage(pageNum).then(function(page) {{
+                            const scale = 1.35;
+                            const viewport = page.getViewport({{ scale: scale }});
+                            const canvas = document.createElement('canvas');
+                            const context = canvas.getContext('2d');
+                            canvas.height = viewport.height;
+                            canvas.width = viewport.width;
+                            container.appendChild(canvas);
+                            page.render({{ canvasContext: context, viewport: viewport }});
+                        }});
+                    }}
+                }}).catch(function(err) {{
+                    document.getElementById('status').innerText = '⚠️ No se pudo previsualizar el PDF. Usa el botón de descarga.';
+                }});
+            </script>
+        </body>
+        </html>
+        """
+        components.html(pdf_html, height=620, scrolling=True)
     else:
         st.info("Vista previa no disponible para este formato. Usa el botón de descarga.")
 
