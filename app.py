@@ -432,11 +432,38 @@ DOCS_REQUISITOS_GH = [
     ("hoja_vida", "6. Hoja de vida"),
     ("diploma", "7. Diploma de bachiller o acta de grado"),
     ("libreta_militar", "8. Libreta militar (opcional)"),
-    ("certificados_lab", "9. Certificados laborales")
+    ("certificados_lab", "9. Certificados laborales"),
+    ("pruebas_valentin", "10. Pruebas Valentín"),
+    ("encuesta_salud", "11. Encuesta de salud de los trabajadores"),
+    ("cuestionario_vial", "12. Cuestionario técnico sobre seguridad vial"),
+    ("entrevista_psicologica", "13. Entrevista psicológica (ambos lados)")
 ]
 
 DOCS_VEHICULO_KEYS = {"licencia", "tarjeta_propiedad", "soat", "tecnomecanica"}
+DOCS_SOLO_MOTO_KEYS = {"cuestionario_vial"}
 DOCS_OPCIONALES_KEYS = {"libreta_militar"}
+
+PLANTILLAS_CONTRATO_MAP = {
+    "01_CONTRATO_OBRA_LABOR.docx": "Mensajero con Moto — Tiempo Completo (Temporada)",
+    "01B_CONTRATO_VAN_MOTOCARGUERO.docx": "Conductor Van / Carry / Motocarguero (Temporada)",
+    "01C_CONTRATO_ALMACENISTA_SHOPPER.docx": "Almacenista / Shopper / Auxiliar",
+    "01D_CONTRATO_MEDIO_TIEMPO_TEMPORADA.docx": "Mensajero con Moto — Medio Tiempo (Temporada)",
+    "01E_CONTRATO_MEDIO_TIEMPO_FIJO.docx": "Mensajero con Moto — Medio Tiempo (Cliente / Fijo)",
+    "01F_CONTRATO_CONDUCTOR_VEHICULO_CLIENTE.docx": "Conductor con Vehículo del Cliente (Temporada)"
+}
+
+def sugerir_plantilla_contrato(cargo_str, vehiculo_str):
+    c = str(cargo_str or "").strip().lower()
+    v = str(vehiculo_str or "").strip().lower()
+    if any(x in c for x in ["shopper", "alistador", "auxiliar", "digitador", "almacen"]):
+        return "01C_CONTRATO_ALMACENISTA_SHOPPER.docx"
+    if "medio tiempo" in c:
+        return "01D_CONTRATO_MEDIO_TIEMPO_TEMPORADA.docx"
+    if "vehículo del cliente" in v or "vehiculo del cliente" in v or ("conductor" in c and ("sin vehículo" in v or "sin vehiculo" in v)):
+        return "01F_CONTRATO_CONDUCTOR_VEHICULO_CLIENTE.docx"
+    if any(x in v for x in ["van", "carry", "motocarguero", "carguero"]) or any(x in c for x in ["van", "carry", "motocarguero"]):
+        return "01B_CONTRATO_VAN_MOTOCARGUERO.docx"
+    return "01_CONTRATO_OBRA_LABOR.docx"
 
 def obtener_docs_requeridos(cargo_str, vehiculo_str):
     c = str(cargo_str or "").strip().lower()
@@ -446,9 +473,19 @@ def obtener_docs_requeridos(cargo_str, vehiculo_str):
         any(x in v for x in ["sin vehículo", "sin vehiculo", "n/a", "empresa"]) or
         v == ""
     )
-    if sin_vehiculo_propio:
-        return [d for d in DOCS_REQUISITOS_GH if d[0] not in DOCS_VEHICULO_KEYS]
-    return list(DOCS_REQUISITOS_GH)
+    es_moto = (
+        ("moto" in v and "carguero" not in v) or
+        ("moto" in c and "carguero" not in c)
+    )
+    resultado = []
+    for d in DOCS_REQUISITOS_GH:
+        k = d[0]
+        if sin_vehiculo_propio and k in DOCS_VEHICULO_KEYS:
+            continue
+        if k in DOCS_SOLO_MOTO_KEYS and not es_moto:
+            continue
+        resultado.append(d)
+    return resultado
 
 MESES_ES = {
     1: "enero", 2: "febrero", 3: "marzo", 4: "abril", 5: "mayo", 6: "junio",
@@ -583,7 +620,7 @@ def reemplazar_marcadores_docx(ruta_plantilla, reemplazos):
     doc.save(buf)
     return buf.getvalue()
 
-def generar_kit_contratacion_zip(reemplazos, solo_dotacion=False):
+def generar_kit_contratacion_zip(reemplazos, solo_dotacion=False, contrato_filename="01_CONTRATO_OBRA_LABOR.docx"):
     buf_zip = io.BytesIO()
     carpeta_pl = "plantillas"
     with zipfile.ZipFile(buf_zip, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -593,7 +630,17 @@ def generar_kit_contratacion_zip(reemplazos, solo_dotacion=False):
                 zf.writestr("05_CARTA_ENTREGA_DOTACION.docx", reemplazar_marcadores_docx(pl_dot, reemplazos))
         else:
             if os.path.exists(carpeta_pl):
+                # 1. Agregar solo la plantilla de contrato seleccionada (o fallback a 01_CONTRATO_OBRA_LABOR.docx)
+                ruta_c = os.path.join(carpeta_pl, contrato_filename)
+                if not os.path.exists(ruta_c):
+                    ruta_c = os.path.join(carpeta_pl, "01_CONTRATO_OBRA_LABOR.docx")
+                if os.path.exists(ruta_c):
+                    zf.writestr(os.path.basename(ruta_c), reemplazar_marcadores_docx(ruta_c, reemplazos))
+
+                # 2. Agregar los demás Word (02 a 05) y todos los PDFs (06 a 14)
                 for fn in sorted(os.listdir(carpeta_pl)):
+                    if fn.startswith("01") and fn.lower().endswith(".docx"):
+                        continue
                     ruta = os.path.join(carpeta_pl, fn)
                     if fn.lower().endswith(".docx"):
                         zf.writestr(fn, reemplazar_marcadores_docx(ruta, reemplazos))
@@ -1993,6 +2040,15 @@ def render_tab_contratacion():
 
         # B. GENERADOR AUTOMÁTICO DEL KIT DE CONTRATACIÓN (.ZIP)
         with st.expander("📦 Generar Kit de Contratación Automático (Word diligenciados + PDFs)", expanded=False):
+            pl_sugerida = sugerir_plantilla_contrato(fila_cand_sel.get("CARGO", ""), fila_cand_sel.get("VEHICULO", ""))
+            pl_keys = list(PLANTILLAS_CONTRATO_MAP.keys())
+            contrato_pl_sel = st.selectbox(
+                "📄 Plantilla de Contrato a generar (preseleccionada según el cargo):",
+                options=pl_keys,
+                index=pl_keys.index(pl_sugerida) if pl_sugerida in pl_keys else 0,
+                format_func=lambda k: PLANTILLAS_CONTRATO_MAP[k],
+                key=f"pl_cont_{cand_firmar}"
+            )
             g1, g2, g3, g4 = st.columns(4)
             f_ing_dt = pd.to_datetime(fila_cand_sel.get("FECHA_INGRESO"), errors="coerce")
             g_fing = g1.date_input("Fecha de Ingreso (Contrato)", value=f_ing_dt.date() if not pd.isna(f_ing_dt) else date.today(), key=f"g_fi_{cand_firmar}")
@@ -2024,6 +2080,7 @@ def render_tab_contratacion():
                 "{{DIRECCION}}": f"{exp_c.get('DIRECCION', '')} {exp_c.get('BARRIO', '')}".strip() or "N/R",
                 "{{SALARIO}}": g_sal, "{{AUX_TRANSPORTE}}": g_aux, "{{CARGO}}": str(fila_cand_sel["CARGO"]).upper(),
                 "{{CIUDAD}}": str(fila_cand_sel["CIUDAD"]).title(), "{{CIUDAD_MAYUS}}": str(fila_cand_sel["CIUDAD"]).upper(),
+                "{{CLIENTE}}": str(fila_cand_sel.get("CLIENTE", "")).upper(),
                 "{{DIA}}": dia_s, "{{MES}}": mes_s, "{{MES_MAYUS}}": mes_s.upper(), "{{ANIO}}": anio_s,
                 "{{FECHA_INGRESO_LARGA}}": f"{dia_s} de {mes_s} del {anio_s}",
                 "{{FECHA_INGRESO_MAYUS}}": f"{dia_s} DE {mes_s.upper()} DE {anio_s}",
@@ -2037,7 +2094,7 @@ def render_tab_contratacion():
                 "{{CHASIS}}": v_cha.upper(), "{{MOTOR}}": v_mot.upper(), "{{LICENCIA}}": v_lic.upper(), "{{PROPIETARIO}}": v_pro.upper()
             }
 
-            zip_bytes = generar_kit_contratacion_zip(reemp, solo_dotacion=es_prestacion)
+            zip_bytes = generar_kit_contratacion_zip(reemp, solo_dotacion=es_prestacion, contrato_filename=contrato_pl_sel)
             nombre_zip = f"KIT_{'DOTACION' if es_prestacion else 'CONTRATACION'}_{fila_cand_sel['NOMBRE_CANDIDATO'].replace(' ', '_')}.zip"
             st.download_button(
                 label="📦 Descargar Acta de Dotación (.ZIP)" if es_prestacion else "📦 Descargar Kit Completo de Contratación (14 Docs .ZIP)",
