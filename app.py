@@ -1726,11 +1726,15 @@ def render_tab_gestion_humana():
                                 key=f"uf_{cid}",
                                 label_visibility="collapsed"
                             )
+                            if doc_k_sel in docs_up:
+                                st.caption("ℹ️ Este documento ya tiene un archivo cargado. Si subes uno nuevo, lo reemplazará automáticamente.")
+
                             if up_file is not None:
                                 size_mb = len(up_file.getvalue()) / (1024 * 1024)
+                                lbl_btn_up = "🔄 Reemplazar Documento en el Expediente" if doc_k_sel in docs_up else "☁️ Subir Documento al Expediente"
                                 if up_file.type == "application/pdf" and size_mb > 10:
                                     st.error(f"❌ El PDF pesa {size_mb:.1f} MB y supera el límite de 10 MB permitido por Google Apps Script. Por favor comprímelo antes de subirlo.")
-                                elif st.button("☁️ Subir Documento al Expediente", key=f"btn_up_{cid}", type="primary", use_container_width=True):
+                                elif st.button(lbl_btn_up, key=f"btn_up_{cid}", type="primary", use_container_width=True):
                                     try:
                                         b64_str, mime_f, fname_f = comprimir_archivo_para_drive(up_file)
                                         enviar_post_apps_script({
@@ -1746,11 +1750,39 @@ def render_tab_gestion_humana():
                                             "base64": b64_str
                                         }, f"⏳ Subiendo {dict(docs_req_cand)[doc_k_sel]} a Drive...")
                                         limpiar_cache()
-                                        st.success("✅ Documento subido a Drive.")
+                                        st.success("✅ Documento guardado en Drive.")
                                         time.sleep(0.8)
                                         st.rerun()
                                     except Exception as e:
                                         st.error(f"❌ No se pudo subir el documento: {e}")
+
+                            if docs_up:
+                                st.divider()
+                                st.markdown("**👁️ Documentos Cargados (Revisar / Verificar):**")
+                                for dk, dlabel in DOCS_REQUISITOS_GH:
+                                    if dk in docs_up:
+                                        dinfo = docs_up[dk]
+                                        gh_d1, gh_d2 = st.columns([2.2, 1])
+                                        gh_d1.markdown(f"✅ **{dlabel}**")
+                                        if gh_d2.button("👁️ Ver", key=f"ver_gh_{cid}_{dk}", use_container_width=True):
+                                            try:
+                                                with st.spinner("⏳ Cargando documento desde Drive..."):
+                                                    fbytes, fmime, fname = descargar_archivo_privado_drive(dinfo["file_id"])
+                                                    st.session_state.doc_preview = {"cand": f"gh_{cid}", "label": dlabel, "bytes": fbytes, "mime": fmime, "name": fname}
+                                            except Exception as e:
+                                                st.error(f"❌ No se pudo abrir el documento: {e}")
+
+                                if st.session_state.doc_preview and st.session_state.doc_preview.get("cand") == f"gh_{cid}":
+                                    dp = st.session_state.doc_preview
+                                    st.divider()
+                                    p_c1, p_c2 = st.columns([3, 1])
+                                    p_c1.markdown(f"**🔎 Vista previa: {dp['label']}** (`{dp['name']}`)")
+                                    if p_c2.button("✖️ Cerrar", key=f"cls_gh_{cid}", use_container_width=True):
+                                        st.session_state.doc_preview = None
+                                        st.rerun()
+                                    if dp["mime"].startswith("image/"):
+                                        st.image(dp["bytes"], width=480)
+                                    st.download_button("⬇️ Descargar este archivo", data=dp["bytes"], file_name=dp["name"], mime=dp["mime"], key=f"dl_prev_gh_{cid}")
             else:
                 st.info("Aún no hay candidatos postulados para esta vacante. Registra el primero abajo:")
 
@@ -1950,9 +1982,13 @@ def render_tab_contratacion():
             if st.session_state.doc_preview and st.session_state.doc_preview.get("cand") == cand_firmar:
                 dp = st.session_state.doc_preview
                 st.divider()
-                st.markdown(f"**🔎 Vista previa: {dp['label']}** (`{dp['name']}`)")
+                p_c1, p_c2 = st.columns([3, 1])
+                p_c1.markdown(f"**🔎 Vista previa: {dp['label']}** (`{dp['name']}`)")
+                if p_c2.button("✖️ Cerrar", key=f"cls_jc_{cand_firmar}", use_container_width=True):
+                    st.session_state.doc_preview = None
+                    st.rerun()
                 if dp["mime"].startswith("image/"):
-                    st.image(dp["bytes"], use_container_width=True)
+                    st.image(dp["bytes"], width=480)
                 st.download_button("⬇️ Descargar este archivo", data=dp["bytes"], file_name=dp["name"], mime=dp["mime"], key=f"dl_prev_{cand_firmar}")
 
         # B. GENERADOR AUTOMÁTICO DEL KIT DE CONTRATACIÓN (.ZIP)
