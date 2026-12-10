@@ -43,6 +43,12 @@ try:
 except Exception:
     OPENPYXL_OK = False
 
+try:
+    from pypdf import PdfReader, PdfWriter
+    PYPDF_OK = True
+except Exception:
+    PYPDF_OK = False
+
 # ==============================================================================
 # CONFIGURACIÓN DE PÁGINA E ÍCONO DEL NAVEGADOR
 # ==============================================================================
@@ -587,6 +593,39 @@ def sugerir_caja_por_ciudad(ciudad_str):
         return "CAJAMAG"
     return "COMFANDI"
 
+def comprimir_pdf_bytes(raw_bytes):
+    """Comprime un PDF reduciendo imágenes internas y flujos si pypdf está disponible."""
+    if not PYPDF_OK:
+        return raw_bytes
+    try:
+        reader = PdfReader(io.BytesIO(raw_bytes))
+        writer = PdfWriter()
+        for page in reader.pages:
+            writer.add_page(page)
+        for page in writer.pages:
+            try:
+                page.compress_content_streams()
+            except Exception:
+                pass
+            if PIL_OK:
+                try:
+                    for img_obj in page.images:
+                        im = Image.open(io.BytesIO(img_obj.data))
+                        if im.mode in ("RGBA", "P"):
+                            im = im.convert("RGB")
+                        im.thumbnail((1280, 1280))
+                        img_obj.replace(im, quality=65)
+                except Exception:
+                    pass
+        buf = io.BytesIO()
+        writer.write(buf)
+        comp_bytes = buf.getvalue()
+        if 0 < len(comp_bytes) < len(raw_bytes):
+            return comp_bytes
+    except Exception:
+        pass
+    return raw_bytes
+
 def comprimir_archivo_para_drive(uploaded_file):
     raw_bytes = uploaded_file.getvalue()
     mime = uploaded_file.type or "application/octet-stream"
@@ -606,6 +645,12 @@ def comprimir_archivo_para_drive(uploaded_file):
                 fname = os.path.splitext(fname)[0] + ".jpg"
         except Exception:
             pass
+    elif mime == "application/pdf" or fname.lower().endswith(".pdf"):
+        if len(raw_bytes) > 2 * 1024 * 1024:
+            raw_bytes = comprimir_pdf_bytes(raw_bytes)
+        if len(raw_bytes) > 25 * 1024 * 1024:
+            size_mb = len(raw_bytes) / (1024 * 1024)
+            raise ValueError(f"Incluso después de comprimir, el PDF pesa {size_mb:.1f} MB y supera el límite máximo de 25 MB.")
     return base64.b64encode(raw_bytes).decode("utf-8"), mime, fname
 
 def preparar_archivos_para_drive(uploaded_files):
@@ -1327,7 +1372,7 @@ def cargar_datos():
 def enviar_post_apps_script(payload, mensaje_carga="⏳ Guardando cambios en el sistema, por favor espera..."):
     with st.spinner(mensaje_carga):
         url = get_apps_script_url()
-        resp = requests.post(url, json=payload, timeout=45)
+        resp = requests.post(url, json=payload, timeout=90)
         resp.raise_for_status()
         res_json = resp.json()
         if res_json.get("status") != "ok":
@@ -2152,9 +2197,9 @@ def render_tab_nueva_solicitud():
         ).strip().title()
 
     c_a, c_b, c_c = st.columns(3)
-    cli_prev = prev.get("cliente")
+    cli_prev = prev.get("cliente_sel", prev.get("cliente"))
     idx_cli = CLIENTES_MAESTRO.index(cli_prev) if cli_prev in CLIENTES_MAESTRO else 0
-    cliente = c_a.selectbox("Cliente / Operación *", CLIENTES_MAESTRO, index=idx_cli, key="ns_cli")
+    cliente_sel = c_a.selectbox("Cliente / Operación *", CLIENTES_MAESTRO, index=idx_cli, key="ns_cli")
 
     car_prev = prev.get("cargo")
     idx_car = CARGOS_MAESTRO.index(car_prev) if car_prev in CARGOS_MAESTRO else 0
@@ -2163,6 +2208,15 @@ def render_tab_nueva_solicitud():
     veh_prev = prev.get("vehiculo")
     idx_veh = VEHICULOS_MAESTRO.index(veh_prev) if veh_prev in VEHICULOS_MAESTRO else 0
     vehiculo = c_c.selectbox("Vehículo Requerido *", VEHICULOS_MAESTRO, index=idx_veh, key="ns_veh")
+
+    cliente = cliente_sel
+    if cliente_sel == "Otro (Especificar en observaciones)":
+        cliente = st.text_input(
+            "Especifique el nombre del Cliente *",
+            value=prev.get("cliente_otro", ""),
+            placeholder="Ej: Pollos Industria Bogotá",
+            key="ns_cli_otro"
+        ).strip().title()
 
     especificacion_vehiculo = ""
     placa_van_sel = prev.get("placa_van", PLACAS_VAN_OPCIONES[0])
@@ -2205,8 +2259,8 @@ def render_tab_nueva_solicitud():
         revisar = st.form_submit_button("🔍 Revisar y Enviar Solicitud", type="primary", use_container_width=True)
         
         if revisar:
-            if not ciudad_final or not observaciones.strip():
-                st.error("Por favor completa la ciudad y las observaciones/horarios del servicio.")
+            if not ciudad_final or not cliente or not observaciones.strip():
+                st.error("Por favor completa la ciudad, el nombre del cliente y las observaciones/horarios del servicio.")
             else:
                 obs_armada = f"{especificacion_vehiculo} {observaciones.strip()}".strip()
                 st.session_state.borrador_solicitud = {
@@ -2216,6 +2270,8 @@ def render_tab_nueva_solicitud():
                     "ciudad_sel": ciudad_sel,
                     "ciudad_otra": ciudad_final if ciudad_sel == "Otra ciudad" else "",
                     "cliente": cliente,
+                    "cliente_sel": cliente_sel,
+                    "cliente_otro": cliente if cliente_sel == "Otro (Especificar en observaciones)" else "",
                     "cargo": cargo,
                     "vehiculo": vehiculo,
                     "placa_van": placa_van_sel,
@@ -2507,7 +2563,7 @@ def render_tab_gestion_humana():
                                     st.toast("✅ Ficha de ingreso guardada.", icon="💾")
                                     st.rerun()
 
-                            st.markdown("**📎 Subir Documentos a Google Drive (puedes elegir 1 archivo o varias fotos de un mismo documento y el sistema las une automáticamente · PDFs máx. 10 MB):**")
+                            st.markdown("**📎 Subir Documentos a Google Drive (puedes elegir 1 archivo o varias fotos de un mismo documento y el sistema las une/comprime automáticamente · PDFs máx. 25 MB):**")
                             d_c1, d_c2 = st.columns([1.2, 1.8])
                             doc_k_sel = d_c1.selectbox(
                                 "Documento a subir:",
@@ -2530,12 +2586,12 @@ def render_tab_gestion_humana():
 
                             if up_files:
                                 hay_pdf = any((uf.type == "application/pdf") for uf in up_files)
-                                pdf_grande = next((uf for uf in up_files if uf.type == "application/pdf" and len(uf.getvalue()) / (1024 * 1024) > 10), None)
+                                pdf_gigante = next((uf for uf in up_files if uf.type == "application/pdf" and len(uf.getvalue()) / (1024 * 1024) > 35), None)
                                 if len(up_files) > 1 and hay_pdf:
                                     st.error("❌ Si vas a subir un PDF, súbelo solo. La carga múltiple es únicamente para unir 2 o más fotos (ej. ambas caras de un documento).")
-                                elif pdf_grande is not None:
-                                    size_mb = len(pdf_grande.getvalue()) / (1024 * 1024)
-                                    st.error(f"❌ El PDF pesa {size_mb:.1f} MB y supera el límite de 10 MB permitido por Google Apps Script. Por favor comprímelo antes de subirlo.")
+                                elif pdf_gigante is not None:
+                                    size_mb = len(pdf_gigante.getvalue()) / (1024 * 1024)
+                                    st.error(f"❌ El PDF pesa {size_mb:.1f} MB y supera el límite máximo permitido (hasta 25 MB comprimido). Por favor redúcelo antes de subirlo.")
                                 else:
                                     if len(up_files) > 1:
                                         st.info(f"🧩 Se unirán automáticamente **{len(up_files)} fotos** en un solo archivo para **{dict(docs_req_cand)[doc_k_sel]}**.")
