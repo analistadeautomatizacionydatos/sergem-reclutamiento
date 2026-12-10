@@ -430,9 +430,9 @@ DOCS_REQUISITOS_GH = [
     ("soat", "4. SOAT"),
     ("tecnomecanica", "5. Tecnomecánica"),
     ("hoja_vida", "6. Hoja de vida"),
-    ("diploma", "7. Diploma de bachiller o acta de grado"),
+    ("diploma", "7. Diploma de bachiller o acta de grado (opcional)"),
     ("libreta_militar", "8. Libreta militar (opcional)"),
-    ("certificados_lab", "9. Certificados laborales"),
+    ("certificados_lab", "9. Certificados laborales (opcional)"),
     ("pruebas_valentin", "10. Pruebas Valentín"),
     ("encuesta_salud", "11. Encuesta de salud de los trabajadores"),
     ("cuestionario_vial", "12. Cuestionario técnico sobre seguridad vial"),
@@ -441,7 +441,7 @@ DOCS_REQUISITOS_GH = [
 
 DOCS_VEHICULO_KEYS = {"licencia", "tarjeta_propiedad", "soat", "tecnomecanica"}
 DOCS_SOLO_MOTO_KEYS = {"cuestionario_vial"}
-DOCS_OPCIONALES_KEYS = {"libreta_militar"}
+DOCS_OPCIONALES_KEYS = {"libreta_militar", "diploma", "certificados_lab"}
 
 PLANTILLAS_CONTRATO_MAP = {
     "01_CONTRATO_OBRA_LABOR.docx": "Mensajero con Moto — Tiempo Completo (Temporada)",
@@ -627,6 +627,22 @@ def preparar_archivos_para_drive(uploaded_files):
     raw_bytes = buf.getvalue()
     base_name = os.path.splitext(uploaded_files[0].name)[0]
     return base64.b64encode(raw_bytes).decode("utf-8"), "image/jpeg", f"{base_name}_unido.jpg"
+
+def mostrar_vista_previa_documento(dp):
+    """Muestra imágenes o PDFs directamente en pantalla sin obligar a descargarlos."""
+    mime = str(dp.get("mime", "")).lower()
+    fname = str(dp.get("name", "")).lower()
+    if mime.startswith("image/") or fname.endswith((".jpg", ".jpeg", ".png")):
+        st.image(dp["bytes"], width=480)
+    elif mime == "application/pdf" or fname.endswith(".pdf"):
+        b64_pdf = base64.b64encode(dp["bytes"]).decode("utf-8")
+        st.markdown(
+            f'<iframe src="data:application/pdf;base64,{b64_pdf}" width="100%" height="620" '
+            f'type="application/pdf" style="border: 1px solid #CBD5E1; border-radius: 8px;"></iframe>',
+            unsafe_allow_html=True
+        )
+    else:
+        st.info("Vista previa no disponible para este formato. Usa el botón de descarga.")
 
 def descargar_archivo_privado_drive(file_id):
     url = get_apps_script_url()
@@ -1949,8 +1965,7 @@ def render_tab_gestion_humana():
                                     if p_c2.button("✖️ Cerrar", key=f"cls_gh_{cid}", use_container_width=True):
                                         st.session_state.doc_preview = None
                                         st.rerun()
-                                    if dp["mime"].startswith("image/"):
-                                        st.image(dp["bytes"], width=480)
+                                    mostrar_vista_previa_documento(dp)
                                     st.download_button("⬇️ Descargar este archivo", data=dp["bytes"], file_name=dp["name"], mime=dp["mime"], key=f"dl_prev_gh_{cid}")
             else:
                 st.info("Aún no hay candidatos postulados para esta vacante. Registra el primero abajo:")
@@ -2156,8 +2171,7 @@ def render_tab_contratacion():
                 if p_c2.button("✖️ Cerrar", key=f"cls_jc_{cand_firmar}", use_container_width=True):
                     st.session_state.doc_preview = None
                     st.rerun()
-                if dp["mime"].startswith("image/"):
-                    st.image(dp["bytes"], width=480)
+                mostrar_vista_previa_documento(dp)
                 st.download_button("⬇️ Descargar este archivo", data=dp["bytes"], file_name=dp["name"], mime=dp["mime"], key=f"dl_prev_{cand_firmar}")
 
         # B. GENERADOR AUTOMÁTICO DEL KIT DE CONTRATACIÓN (.ZIP)
