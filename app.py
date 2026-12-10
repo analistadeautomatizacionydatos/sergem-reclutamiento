@@ -720,14 +720,15 @@ def reemplazar_marcadores_docx(ruta_plantilla, reemplazos):
     doc.save(buf)
     return buf.getvalue()
 
-def generar_kit_contratacion_zip(reemplazos, solo_dotacion=False, contrato_filename="01_CONTRATO_OBRA_LABOR.docx"):
+def generar_kit_contratacion_zip(reemplazos, solo_dotacion=False, contrato_filename="01_CONTRATO_OBRA_LABOR.docx", docs_gh_descargados=None):
     buf_zip = io.BytesIO()
     carpeta_pl = "plantillas"
+    prefijo_kit = "01_Kit_Contratacion/" if docs_gh_descargados else ""
     with zipfile.ZipFile(buf_zip, "w", zipfile.ZIP_DEFLATED) as zf:
         if solo_dotacion:
             pl_dot = os.path.join(carpeta_pl, "05_CARTA_ENTREGA_DOTACION.docx")
             if os.path.exists(pl_dot):
-                zf.writestr("05_CARTA_ENTREGA_DOTACION.docx", reemplazar_marcadores_docx(pl_dot, reemplazos))
+                zf.writestr(f"{prefijo_kit}05_CARTA_ENTREGA_DOTACION.docx", reemplazar_marcadores_docx(pl_dot, reemplazos))
         else:
             if os.path.exists(carpeta_pl):
                 # 1. Agregar solo la plantilla de contrato seleccionada (o fallback a 01_CONTRATO_OBRA_LABOR.docx)
@@ -735,7 +736,7 @@ def generar_kit_contratacion_zip(reemplazos, solo_dotacion=False, contrato_filen
                 if not os.path.exists(ruta_c):
                     ruta_c = os.path.join(carpeta_pl, "01_CONTRATO_OBRA_LABOR.docx")
                 if os.path.exists(ruta_c):
-                    zf.writestr(os.path.basename(ruta_c), reemplazar_marcadores_docx(ruta_c, reemplazos))
+                    zf.writestr(f"{prefijo_kit}{os.path.basename(ruta_c)}", reemplazar_marcadores_docx(ruta_c, reemplazos))
 
                 # 2. Agregar los demás Word (02 a 05) y todos los PDFs (06 a 14)
                 for fn in sorted(os.listdir(carpeta_pl)):
@@ -743,10 +744,16 @@ def generar_kit_contratacion_zip(reemplazos, solo_dotacion=False, contrato_filen
                         continue
                     ruta = os.path.join(carpeta_pl, fn)
                     if fn.lower().endswith(".docx"):
-                        zf.writestr(fn, reemplazar_marcadores_docx(ruta, reemplazos))
+                        zf.writestr(f"{prefijo_kit}{fn}", reemplazar_marcadores_docx(ruta, reemplazos))
                     elif fn.lower().endswith(".pdf"):
                         with open(ruta, "rb") as f_pdf:
-                            zf.writestr(fn, f_pdf.read())
+                            zf.writestr(f"{prefijo_kit}{fn}", f_pdf.read())
+
+        # 3. Agregar documentos cargados por Gestión Humana (desde Google Drive)
+        if docs_gh_descargados:
+            for fname_gh, fbytes_gh in docs_gh_descargados:
+                zf.writestr(f"02_Documentos_Gestion_Humana/{fname_gh}", fbytes_gh)
+
     return buf_zip.getvalue()
 
 @st.cache_data(ttl=20, show_spinner=False)
@@ -962,6 +969,8 @@ if "exp_open_cand" not in st.session_state:
     st.session_state.exp_open_cand = None
 if "docs_local_cache" not in st.session_state:
     st.session_state.docs_local_cache = {}
+if "kit_zip_ready" not in st.session_state:
+    st.session_state.kit_zip_ready = None
 
 if st.session_state.usuario_actual is None and "session" in st.query_params:
     usuario_recuperado = validar_token_sesion(st.query_params["session"], usuarios_activos)
@@ -1079,6 +1088,7 @@ with st.sidebar:
         st.session_state.doc_preview = None
         st.session_state.exp_open_cand = None
         st.session_state.docs_local_cache = {}
+        st.session_state.kit_zip_ready = None
         if "session" in st.query_params:
             del st.query_params["session"]
         st.rerun()
@@ -2269,16 +2279,67 @@ def render_tab_contratacion():
                 "{{CHASIS}}": v_cha.upper(), "{{MOTOR}}": v_mot.upper(), "{{LICENCIA}}": v_lic.upper(), "{{PROPIETARIO}}": v_pro.upper()
             }
 
-            zip_bytes = generar_kit_contratacion_zip(reemp, solo_dotacion=es_prestacion, contrato_filename=contrato_pl_sel)
-            nombre_zip = f"KIT_{'DOTACION' if es_prestacion else 'CONTRATACION'}_{fila_cand_sel['NOMBRE_CANDIDATO'].replace(' ', '_')}.zip"
-            st.download_button(
-                label="📦 Descargar Acta de Dotación (.ZIP)" if es_prestacion else "📦 Descargar Kit Completo de Contratación (14 Docs .ZIP)",
-                data=zip_bytes,
-                file_name=nombre_zip,
-                mime="application/zip",
-                type="primary",
-                use_container_width=True
-            )
+            incluir_gh = False
+            if docs_c:
+                incluir_gh = st.checkbox(
+                    f"📎 Incluir también los {len(docs_c)} documento(s) cargados por Gestión Humana en la misma carpeta (.ZIP)",
+                    value=True,
+                    key=f"inc_gh_{cand_firmar}"
+                )
+
+            nombre_base_cand = fila_cand_sel['NOMBRE_CANDIDATO'].replace(' ', '_')
+            if incluir_gh and docs_c:
+                if st.button("⚙️ Preparar Carpeta Completa (Kit + Documentos GH)", type="primary", use_container_width=True, key=f"prep_zip_{cand_firmar}"):
+                    docs_descargados = []
+                    errores_dl = []
+                    with st.spinner(f"⏳ Empacando Kit y descargando {len(docs_c)} documento(s) desde Drive..."):
+                        for dk, dlabel in DOCS_REQUISITOS_GH:
+                            if dk in docs_c:
+                                dinfo = docs_c[dk]
+                                try:
+                                    fb, _, fn_orig = descargar_archivo_privado_drive(dinfo["file_id"])
+                                    docs_descargados.append((fn_orig, fb))
+                                except Exception as e_dl:
+                                    errores_dl.append(f"{dlabel}: {e_dl}")
+                        zip_bytes_full = generar_kit_contratacion_zip(
+                            reemp,
+                            solo_dotacion=es_prestacion,
+                            contrato_filename=contrato_pl_sel,
+                            docs_gh_descargados=docs_descargados
+                        )
+                        st.session_state.kit_zip_ready = {
+                            "cand": cand_firmar,
+                            "bytes": zip_bytes_full,
+                            "name": f"EXPEDIENTE_COMPLETO_{nombre_base_cand}.zip",
+                            "count_gh": len(docs_descargados),
+                            "errores": errores_dl
+                        }
+
+                if st.session_state.kit_zip_ready and st.session_state.kit_zip_ready.get("cand") == cand_firmar:
+                    kz = st.session_state.kit_zip_ready
+                    if kz.get("errores"):
+                        st.warning("⚠️ Algunos archivos de Drive no se pudieron adjuntar: " + "; ".join(kz["errores"]))
+                    st.success(f"✅ Carpeta lista con el Kit de Contratación + {kz['count_gh']} documento(s) de Gestión Humana.")
+                    st.download_button(
+                        label="⬇️ Descargar Carpeta Completa (.ZIP)",
+                        data=kz["bytes"],
+                        file_name=kz["name"],
+                        mime="application/zip",
+                        type="primary",
+                        use_container_width=True,
+                        key=f"dl_full_zip_{cand_firmar}"
+                    )
+            else:
+                zip_bytes = generar_kit_contratacion_zip(reemp, solo_dotacion=es_prestacion, contrato_filename=contrato_pl_sel)
+                nombre_zip = f"KIT_{'DOTACION' if es_prestacion else 'CONTRATACION'}_{nombre_base_cand}.zip"
+                st.download_button(
+                    label="📦 Descargar Acta de Dotación (.ZIP)" if es_prestacion else "📦 Descargar Kit Completo de Contratación (14 Docs .ZIP)",
+                    data=zip_bytes,
+                    file_name=nombre_zip,
+                    mime="application/zip",
+                    type="primary",
+                    use_container_width=True
+                )
 
         if es_prestacion:
             st.info("📦 **Contrato por Prestación de Servicios:** La fecha de ingreso la coordina directamente el Jefe de Zona. Solo confirma el envío del acta de entrega de dotación.")
