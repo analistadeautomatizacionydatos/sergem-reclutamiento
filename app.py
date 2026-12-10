@@ -11,6 +11,7 @@ import json
 import base64
 import zipfile
 import hashlib
+import html
 import docx
 
 try:
@@ -18,6 +19,21 @@ try:
     PIL_OK = True
 except Exception:
     PIL_OK = False
+
+try:
+    from reportlab.lib.pagesizes import letter, landscape
+    from reportlab.lib import colors
+    from reportlab.lib.units import inch
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.platypus import (
+        SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
+        PageBreak, Image as RLImage
+    )
+    from reportlab.graphics.shapes import Drawing, String
+    from reportlab.graphics.charts.barcharts import HorizontalBarChart
+    REPORTLAB_OK = True
+except Exception:
+    REPORTLAB_OK = False
 
 # ==============================================================================
 # CONFIGURACIÓN DE PÁGINA E ÍCONO DEL NAVEGADOR
@@ -756,6 +772,301 @@ def generar_kit_contratacion_zip(reemplazos, solo_dotacion=False, contrato_filen
 
     return buf_zip.getvalue()
 
+def limpiar_texto_pdf(texto):
+    """Limpia emojis y caracteres no soportados por fuentes estándar de ReportLab preservando tildes y ñ."""
+    if texto is None or (isinstance(texto, float) and pd.isna(texto)):
+        return ""
+    s = str(texto)
+    reemplazos_emoji = {
+        "🔴": "", "🟠": "", "🟡": "", "🟢": "", "⚪": "", "🔵": "", "⏸️": "",
+        "🏍️": "", "🚐": "", "🛺": "", "🛒": "", "🚶": "",
+        "✅": "[OK]", "✍️": "[Firma]", "🔎": "[Proceso]", "⚠️": "[Alerta]",
+        "🏥": "", "⏳": "", "🚨": "", "🎯": "", "👥": ""
+    }
+    for k, v in reemplazos_emoji.items():
+        s = s.replace(k, v)
+    # Conservar caracteres Latin-1 imprimibles (incluye tildes y ñ)
+    s = "".join(ch for ch in s if 32 <= ord(ch) <= 255)
+    s = re.sub(r"\s+", " ", s).strip()
+    return html.escape(s, quote=False)
+
+def generar_reporte_gerencial_pdf(df_vista, filtros_resumen, usuario_nombre):
+    """Genera un informe ejecutivo en PDF (horizontal) con KPIs, desgloses, gráficos y tabla detallada."""
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buf,
+        pagesize=landscape(letter),
+        leftMargin=0.45 * inch,
+        rightMargin=0.45 * inch,
+        topMargin=0.45 * inch,
+        bottomMargin=0.5 * inch,
+        title="Informe Gerencial de Requerimientos - SERGEM S.A.S."
+    )
+
+    styles = getSampleStyleSheet()
+    c_dark = colors.HexColor("#0F172A")
+    c_slate = colors.HexColor("#1E293B")
+    c_red = colors.HexColor("#D90429")
+    c_amber = colors.HexColor("#D97706")
+    c_emerald = colors.HexColor("#059669")
+    c_muted = colors.HexColor("#64748B")
+    c_border = colors.HexColor("#CBD5E1")
+    c_bg_light = colors.HexColor("#F8FAFC")
+    c_zebra = colors.HexColor("#F1F5F9")
+
+    st_title = ParagraphStyle("SgtTitle", parent=styles["Normal"], fontName="Helvetica-Bold", fontSize=14, textColor=colors.white, leading=17)
+    st_sub = ParagraphStyle("SgtSub", parent=styles["Normal"], fontName="Helvetica", fontSize=8.5, textColor=colors.HexColor("#CBD5E1"), leading=11)
+    st_sec = ParagraphStyle("SgtSec", parent=styles["Normal"], fontName="Helvetica-Bold", fontSize=10.5, textColor=c_dark, spaceBefore=8, spaceAfter=5)
+    st_cell = ParagraphStyle("SgtCell", parent=styles["Normal"], fontName="Helvetica", fontSize=7.2, textColor=c_dark, leading=9)
+    st_cell_b = ParagraphStyle("SgtCellB", parent=styles["Normal"], fontName="Helvetica-Bold", fontSize=7.2, textColor=c_dark, leading=9)
+    st_th = ParagraphStyle("SgtTh", parent=styles["Normal"], fontName="Helvetica-Bold", fontSize=7.4, textColor=colors.white, leading=9)
+    st_kpi_lbl = ParagraphStyle("SgtKpiLbl", parent=styles["Normal"], fontName="Helvetica-Bold", fontSize=7.2, textColor=c_muted, leading=9)
+    st_kpi_val = ParagraphStyle("SgtKpiVal", parent=styles["Normal"], fontName="Helvetica-Bold", fontSize=18, textColor=c_dark, leading=21)
+    st_kpi_sub = ParagraphStyle("SgtKpiSub", parent=styles["Normal"], fontName="Helvetica", fontSize=7, textColor=c_muted, leading=9)
+
+    story = []
+
+    # 1. ENCABEZADO CORPORATIVO
+    ahora_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+    hdr_txt = [
+        Paragraph("INFORME EJECUTIVO DE REQUERIMIENTOS Y VACANTES", st_title),
+        Paragraph(f"SERGEM MENSAJERÍA S.A.S. &nbsp;|&nbsp; Generado: {ahora_str} &nbsp;|&nbsp; Por: {limpiar_texto_pdf(usuario_nombre)}", st_sub),
+        Paragraph(f"Filtros aplicados: {limpiar_texto_pdf(filtros_resumen)}", st_sub),
+    ]
+    if LOGO_PATH and os.path.exists(LOGO_PATH):
+        try:
+            logo_img = RLImage(LOGO_PATH, width=1.45 * inch, height=0.58 * inch, kind="proportional")
+            hdr_data = [[logo_img, hdr_txt]]
+            hdr_tbl = Table(hdr_data, colWidths=[1.65 * inch, 8.45 * inch])
+        except Exception:
+            hdr_tbl = Table([[hdr_txt]], colWidths=[10.1 * inch])
+    else:
+        hdr_tbl = Table([[hdr_txt]], colWidths=[10.1 * inch])
+
+    hdr_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), c_slate),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 10),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+        ("TOPPADDING", (0, 0), (-1, -1), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+        ("LINEBELOW", (0, 0), (-1, -1), 3, c_red),
+    ]))
+    story.append(hdr_tbl)
+    story.append(Spacer(1, 10))
+
+    # 2. TARJETAS KPI RESUMEN (calculadas sobre la vista filtrada)
+    df_calc = df_vista.copy()
+    vig = df_calc[df_calc["ESTADO"].isin(["Activa", "Contratación"])]
+    n_sol = len(df_calc)
+    n_urg = len(vig[vig["ORDEN_PRIO"] <= 3])
+    n_pend_gh = int(vig["PENDIENTES_GH"].sum()) if not vig.empty else 0
+    n_firma = int(vig["EN_FIRMA"].sum()) if not vig.empty else 0
+    n_pend_tot = int(vig["PENDIENTES"].sum()) if not vig.empty else 0
+    n_contr = int(df_calc["CONTRATADOS"].sum()) if not df_calc.empty else 0
+
+    def kpi_box(titulo, valor, sub, color_borde):
+        t = Table([
+            [Paragraph(titulo, st_kpi_lbl)],
+            [Paragraph(str(valor), st_kpi_val)],
+            [Paragraph(sub, st_kpi_sub)]
+        ], colWidths=[2.38 * inch])
+        t.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), colors.white),
+            ("BOX", (0, 0), (-1, -1), 0.6, c_border),
+            ("LINEBEFORE", (0, 0), (0, -1), 3.5, color_borde),
+            ("LEFTPADDING", (0, 0), (-1, -1), 8),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        return t
+
+    kpi_row = Table([[
+        kpi_box("URGENTES / VENCIDAS", n_urg, f"De {n_sol} solicitudes en vista", c_red),
+        kpi_box("PENDIENTES POR CONSEGUIR (GH)", n_pend_gh, "Cupos sin candidato asignado", c_slate),
+        kpi_box("EN FIRMA (CONTRATACIÓN)", n_firma, "Listos para firma / acta", c_amber),
+        kpi_box("TOTAL CUPOS POR INGRESAR", n_pend_tot, f"Contratados en vista: {n_contr}", c_emerald),
+    ]], colWidths=[2.525 * inch] * 4)
+    kpi_row.setStyle(TableStyle([
+        ("LEFTPADDING", (0, 0), (-1, -1), 2),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+        ("TOPPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+    ]))
+    story.append(kpi_row)
+    story.append(Spacer(1, 10))
+
+    # 3. DESGLOSE GERENCIAL (POR PERFIL/VEHÍCULO, CIUDAD, CLIENTE Y JEFE DE ZONA)
+    story.append(Paragraph("RESUMEN DE INDICADORES POR PERFIL, CIUDAD, CLIENTE Y JEFE DE ZONA", st_sec))
+
+    df_kpi_base = vig if not vig.empty else df_calc
+
+    def tabla_resumen(df_src, col_grp, titulo_col, max_filas=8, col_w_name=2.45):
+        if df_src.empty or col_grp not in df_src.columns:
+            return Table([[Paragraph("Sin datos", st_cell)]], colWidths=[4.9 * inch])
+        grp = (
+            df_src.groupby(col_grp, as_index=False)
+            .agg(SOL=("ID_REQ", "count"), GH=("PENDIENTES_GH", "sum"), FIR=("EN_FIRMA", "sum"), TOT=("PENDIENTES", "sum"))
+            .sort_values(by=["TOT", "GH", "SOL"], ascending=[False, False, False])
+        )
+        grp = grp.head(max_filas)
+        rows = [[
+            Paragraph(titulo_col, st_th),
+            Paragraph("Req.", st_th),
+            Paragraph("Pend. GH", st_th),
+            Paragraph("Firma", st_th),
+            Paragraph("Tot. Pend.", st_th),
+        ]]
+        for _, r in grp.iterrows():
+            rows.append([
+                Paragraph(limpiar_texto_pdf(r[col_grp])[:34], st_cell),
+                Paragraph(str(int(r["SOL"])), st_cell),
+                Paragraph(str(int(r["GH"])), st_cell),
+                Paragraph(str(int(r["FIR"])), st_cell),
+                Paragraph(f"<b>{int(r['TOT'])}</b>", st_cell_b),
+            ])
+        t = Table(rows, colWidths=[col_w_name * inch, 0.52 * inch, 0.68 * inch, 0.55 * inch, 0.72 * inch])
+        t.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), c_slate),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, c_bg_light]),
+            ("GRID", (0, 0), (-1, -1), 0.35, c_border),
+            ("ALIGN", (1, 0), (-1, -1), "CENTER"),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ("LEFTPADDING", (0, 0), (-1, -1), 4),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        return t
+
+    t_veh = tabla_resumen(df_kpi_base, "CATEGORIA_UNIFICADA", "Tipo de Vehículo / Perfil", max_filas=6)
+    t_ciu = tabla_resumen(df_kpi_base, "CIUDAD", "Top Ciudades (Pendientes)", max_filas=8)
+    t_cli = tabla_resumen(df_kpi_base, "CLIENTE", "Top Clientes (Pendientes)", max_filas=8)
+    t_jef = tabla_resumen(df_kpi_base, "SOLICITANTE", "Jefe de Zona (Solicitante)", max_filas=8)
+
+    grid_kpis_1 = Table([[t_veh, t_ciu]], colWidths=[5.05 * inch, 5.05 * inch])
+    grid_kpis_1.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    story.append(grid_kpis_1)
+    story.append(Spacer(1, 8))
+
+    grid_kpis_2 = Table([[t_cli, t_jef]], colWidths=[5.05 * inch, 5.05 * inch])
+    grid_kpis_2.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    story.append(grid_kpis_2)
+
+    # 4. GRÁFICO HORIZONTAL DE CUPOS PENDIENTES POR CIUDAD (Top 8)
+    if not df_kpi_base.empty:
+        grp_ciu_ch = (
+            df_kpi_base.groupby("CIUDAD", as_index=False)["PENDIENTES"].sum()
+            .query("PENDIENTES > 0")
+            .sort_values(by="PENDIENTES", ascending=False)
+            .head(8)
+        )
+        if not grp_ciu_ch.empty:
+            story.append(Spacer(1, 8))
+            d_chart = Drawing(720, 145)
+            d_chart.add(String(0, 132, "Distribución de Cupos Pendientes por Ciudad (Top 8)", fontName="Helvetica-Bold", fontSize=9.5, fillColor=c_dark))
+            bc = HorizontalBarChart()
+            bc.x = 115
+            bc.y = 14
+            bc.height = 110
+            bc.width = 570
+            # Invertir para que la mayor ciudad aparezca arriba
+            labels_ch = [html.unescape(limpiar_texto_pdf(x))[:20] for x in grp_ciu_ch["CIUDAD"].tolist()][::-1]
+            vals_ch = [int(x) for x in grp_ciu_ch["PENDIENTES"].tolist()][::-1]
+            bc.data = [vals_ch]
+            bc.categoryAxis.categoryNames = labels_ch
+            bc.categoryAxis.labels.fontName = "Helvetica"
+            bc.categoryAxis.labels.fontSize = 7.5
+            bc.valueAxis.valueMin = 0
+            bc.valueAxis.valueMax = max(vals_ch) + max(1, int(max(vals_ch) * 0.15))
+            bc.valueAxis.labels.fontName = "Helvetica"
+            bc.valueAxis.labels.fontSize = 7.5
+            bc.bars[0].fillColor = c_red
+            bc.bars[0].strokeColor = colors.white
+            bc.barLabelFormat = "%d"
+            bc.barLabels.nudge = 8
+            bc.barLabels.fontName = "Helvetica-Bold"
+            bc.barLabels.fontSize = 7.5
+            d_chart.add(bc)
+            story.append(d_chart)
+
+    # 5. DETALLE COMPLETO DE LA TABLA FILTRADA (NUEVA PÁGINA)
+    story.append(PageBreak())
+    story.append(Paragraph(f"DETALLE DE REQUERIMIENTOS ({len(df_calc)} registros)", st_sec))
+
+    encabezados = [
+        "Prioridad", "ID", "F. Ingreso", "Estado", "Jefe Zona",
+        "Ciudad", "Cliente", "Cargo / Vehículo", "Contrato", "Cupos", "Avance / Persona"
+    ]
+    col_widths = [
+        0.95 * inch, 0.62 * inch, 0.68 * inch, 0.68 * inch, 0.90 * inch,
+        0.80 * inch, 0.95 * inch, 1.50 * inch, 0.80 * inch, 0.62 * inch, 1.60 * inch
+    ]
+
+    filas_det = [[Paragraph(h, st_th) for h in encabezados]]
+    for _, r in df_calc.iterrows():
+        prio_txt = limpiar_texto_pdf(r.get("PRIORIDAD", ""))
+        prio_color = "#0F172A"
+        if "VENCIDA" in prio_txt or "HOY" in prio_txt:
+            prio_color = "#DC2626"
+        elif "URGENTE" in prio_txt:
+            prio_color = "#EA580C"
+        elif "PRÓXIMA" in prio_txt or "PROXIMA" in prio_txt:
+            prio_color = "#B45309"
+        elif "A TIEMPO" in prio_txt:
+            prio_color = "#059669"
+
+        cargo_veh = f"{limpiar_texto_pdf(r.get('CARGO', ''))} ({limpiar_texto_pdf(r.get('VEHICULO', ''))})"
+        cupos_txt = f"S:{int(r.get('CANTIDAD', 0))} C:{int(r.get('CONTRATADOS', 0))}<br/>F:{int(r.get('EN_FIRMA', 0))} P:{int(r.get('PENDIENTES_GH', 0))}"
+
+        filas_det.append([
+            Paragraph(f'<font color="{prio_color}"><b>{prio_txt}</b></font>', st_cell),
+            Paragraph(f"<b>{limpiar_texto_pdf(r.get('ID_REQ', ''))}</b>", st_cell),
+            Paragraph(limpiar_texto_pdf(r.get("FECHA_OBJETIVO", "")), st_cell),
+            Paragraph(limpiar_texto_pdf(r.get("ESTADO", "")), st_cell),
+            Paragraph(limpiar_texto_pdf(r.get("SOLICITANTE", "")), st_cell),
+            Paragraph(limpiar_texto_pdf(r.get("CIUDAD", "")), st_cell),
+            Paragraph(limpiar_texto_pdf(r.get("CLIENTE", "")), st_cell),
+            Paragraph(cargo_veh, st_cell),
+            Paragraph(limpiar_texto_pdf(r.get("CONTRATO", "")), st_cell),
+            Paragraph(cupos_txt, st_cell),
+            Paragraph(limpiar_texto_pdf(r.get("PERSONAL_CUBIERTO", ""))[:130], st_cell),
+        ])
+
+    tbl_det = Table(filas_det, colWidths=col_widths, repeatRows=1)
+    tbl_det.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), c_slate),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, c_zebra]),
+        ("GRID", (0, 0), (-1, -1), 0.35, c_border),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("TOPPADDING", (0, 0), (-1, -1), 3.5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
+        ("LEFTPADDING", (0, 0), (-1, -1), 3.5),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 3.5),
+    ]))
+    story.append(tbl_det)
+    story.append(Spacer(1, 6))
+    story.append(Paragraph("Convenciones de Cupos: S = Solicitados | C = Contratados | F = En Firma (Contratación) | P = Pendientes por Conseguir (GH).", st_kpi_sub))
+
+    def _footer(canvas_obj, doc_obj):
+        canvas_obj.saveState()
+        canvas_obj.setFont("Helvetica", 7.5)
+        canvas_obj.setFillColor(c_muted)
+        canvas_obj.drawString(0.45 * inch, 0.28 * inch, "SERGEM Mensajería S.A.S. · Informe Gerencial de Requerimientos y Selección")
+        canvas_obj.drawRightString(landscape(letter)[0] - 0.45 * inch, 0.28 * inch, f"Página {doc_obj.page}")
+        canvas_obj.restoreState()
+
+    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+    return buf.getvalue()
+
 @st.cache_data(ttl=20, show_spinner=False)
 def cargar_datos():
     url = get_apps_script_url()
@@ -1366,6 +1677,38 @@ def render_tab_tablero():
             "PERSONAL_CUBIERTO": st.column_config.TextColumn("Avance / Persona(s) que Cubren el Cupo", width="large"),
         }
     )
+
+    # Exportación Gerencial a PDF (KPIs + Gráficos + Tabla filtrada)
+    if not df_vista.empty:
+        c_pdf1, c_pdf2 = st.columns([2.6, 1.4])
+        c_pdf1.caption("💡 Aplica cualquier filtro arriba (Estado, Vehículo, Jefe de Zona o Ciudad) y exporta el informe gerencial con KPIs y tabla detallada.")
+        with c_pdf2:
+            if REPORTLAB_OK:
+                partes_filt = []
+                if filtro_estado:
+                    partes_filt.append("Estados: " + ", ".join(filtro_estado))
+                if filtro_categoria:
+                    partes_filt.append("Perfil: " + ", ".join(filtro_categoria))
+                if filtro_jefe:
+                    partes_filt.append("Jefe: " + ", ".join(filtro_jefe))
+                if filtro_ciudad:
+                    partes_filt.append(f"Búsqueda: '{filtro_ciudad}'")
+                if st.session_state.kpi_filtro_activo != "TODOS":
+                    partes_filt.append(f"KPI: {st.session_state.kpi_filtro_activo}")
+                filtros_txt = " | ".join(partes_filt) if partes_filt else "Todas las vacantes visibles"
+
+                pdf_bytes = generar_reporte_gerencial_pdf(df_vista, filtros_txt, user["nombre"])
+                st.download_button(
+                    label="📊 Exportar Informe Gerencial (KPIs + Tabla .PDF)",
+                    data=pdf_bytes,
+                    file_name=f"INFORME_GERENCIAL_SERGEM_{date.today().strftime('%Y%m%d')}.pdf",
+                    mime="application/pdf",
+                    type="primary",
+                    use_container_width=True,
+                    key="btn_dl_pdf_gerencial"
+                )
+            else:
+                st.warning("Para habilitar el informe PDF, agrega `reportlab` en `requirements.txt`.")
 
     if puede_editar_contrato:
         with st.expander("📝 Definir o Actualizar Tipo de Contrato de una Solicitud (Gerencia / Julieth)"):
