@@ -427,12 +427,28 @@ DOCS_REQUISITOS_GH = [
     ("cedula", "1. Cédula (ambos lados)"),
     ("licencia", "2. Licencia de conducción (ambos lados)"),
     ("tarjeta_propiedad", "3. Tarjeta de propiedad (ambos lados)"),
-    ("soat_tecno", "4. SOAT y Tecnomecánica"),
-    ("hoja_vida", "5. Hoja de vida"),
-    ("diploma", "6. Diploma de bachiller o acta de grado"),
-    ("libreta_militar", "7. Libreta militar (opcional)"),
-    ("certificados_lab", "8. Certificados laborales")
+    ("soat", "4. SOAT"),
+    ("tecnomecanica", "5. Tecnomecánica"),
+    ("hoja_vida", "6. Hoja de vida"),
+    ("diploma", "7. Diploma de bachiller o acta de grado"),
+    ("libreta_militar", "8. Libreta militar (opcional)"),
+    ("certificados_lab", "9. Certificados laborales")
 ]
+
+DOCS_VEHICULO_KEYS = {"licencia", "tarjeta_propiedad", "soat", "tecnomecanica"}
+DOCS_OPCIONALES_KEYS = {"libreta_militar"}
+
+def obtener_docs_requeridos(cargo_str, vehiculo_str):
+    c = str(cargo_str or "").strip().lower()
+    v = str(vehiculo_str or "").strip().lower()
+    sin_vehiculo_propio = (
+        any(x in c for x in ["shopper", "alistador", "auxiliar", "digitador"]) or
+        any(x in v for x in ["sin vehículo", "sin vehiculo", "n/a", "empresa"]) or
+        v == ""
+    )
+    if sin_vehiculo_propio:
+        return [d for d in DOCS_REQUISITOS_GH if d[0] not in DOCS_VEHICULO_KEYS]
+    return list(DOCS_REQUISITOS_GH)
 
 MESES_ES = {
     1: "enero", 2: "febrero", 3: "marzo", 4: "abril", 5: "mayo", 6: "junio",
@@ -1642,7 +1658,16 @@ def render_tab_gestion_humana():
                         except Exception:
                             docs_up = {}
 
-                        with st.expander(f"📋 Ficha de Ingreso y Documentos para Contratación ({len(docs_up)}/8 cargados)"):
+                        docs_req_cand = obtener_docs_requeridos(datos_actuales.get("CARGO", ""), datos_actuales.get("VEHICULO", ""))
+                        docs_oblig_cand = [d for d in docs_req_cand if d[0] not in DOCS_OPCIONALES_KEYS]
+                        cargados_req = [d for d in docs_req_cand if d[0] in docs_up]
+                        faltantes_oblig = [d[1] for d in docs_oblig_cand if d[0] not in docs_up]
+
+                        with st.expander(f"📋 Ficha de Ingreso y Documentos para Contratación ({len(cargados_req)}/{len(docs_req_cand)} cargados)"):
+                            if faltantes_oblig:
+                                st.warning(f"⚠️ **Documentos obligatorios pendientes ({len(faltantes_oblig)}):** " + ", ".join(faltantes_oblig))
+                            else:
+                                st.success("✅ Todos los documentos obligatorios para este cargo están cargados.")
                             with st.form(f"form_exp_{cid}"):
                                 e1, e2, e3 = st.columns(3)
                                 e_cor = e1.text_input("Correo electrónico", value=str(exp_row.get("CORREO", "")))
@@ -1687,12 +1712,12 @@ def render_tab_gestion_humana():
                                     time.sleep(0.8)
                                     st.rerun()
 
-                            st.markdown("**📎 Subir Documentos a Google Drive (las fotos se comprimen automáticamente):**")
+                            st.markdown("**📎 Subir Documentos a Google Drive (fotos se comprimen automáticamente · PDFs máx. 10 MB):**")
                             d_c1, d_c2 = st.columns([1.2, 1.8])
                             doc_k_sel = d_c1.selectbox(
                                 "Documento a subir:",
-                                options=[k for k, _ in DOCS_REQUISITOS_GH],
-                                format_func=lambda k: dict(DOCS_REQUISITOS_GH)[k] + (" ✅" if k in docs_up else ""),
+                                options=[k for k, _ in docs_req_cand],
+                                format_func=lambda k: dict(docs_req_cand)[k] + (" ✅" if k in docs_up else " ⏳"),
                                 key=f"dk_{cid}"
                             )
                             up_file = d_c2.file_uploader(
@@ -1702,24 +1727,30 @@ def render_tab_gestion_humana():
                                 label_visibility="collapsed"
                             )
                             if up_file is not None:
-                                if st.button("☁️ Subir Documento al Expediente", key=f"btn_up_{cid}", type="primary", use_container_width=True):
-                                    b64_str, mime_f, fname_f = comprimir_archivo_para_drive(up_file)
-                                    enviar_post_apps_script({
-                                        "action": "upload_doc_candidato",
-                                        "actor": user["nombre"],
-                                        "id_cand": cid,
-                                        "id_req": req_sel_id,
-                                        "nombre_cand": c_row["NOMBRE_CANDIDATO"],
-                                        "cedula": str(c_row["CEDULA"]),
-                                        "doc_key": doc_k_sel,
-                                        "filename": f"{doc_k_sel}_{fname_f}",
-                                        "mimeType": mime_f,
-                                        "base64": b64_str
-                                    }, f"⏳ Subiendo {dict(DOCS_REQUISITOS_GH)[doc_k_sel]} a Drive...")
-                                    limpiar_cache()
-                                    st.success("✅ Documento subido a Drive.")
-                                    time.sleep(0.8)
-                                    st.rerun()
+                                size_mb = len(up_file.getvalue()) / (1024 * 1024)
+                                if up_file.type == "application/pdf" and size_mb > 10:
+                                    st.error(f"❌ El PDF pesa {size_mb:.1f} MB y supera el límite de 10 MB permitido por Google Apps Script. Por favor comprímelo antes de subirlo.")
+                                elif st.button("☁️ Subir Documento al Expediente", key=f"btn_up_{cid}", type="primary", use_container_width=True):
+                                    try:
+                                        b64_str, mime_f, fname_f = comprimir_archivo_para_drive(up_file)
+                                        enviar_post_apps_script({
+                                            "action": "upload_doc_candidato",
+                                            "actor": user["nombre"],
+                                            "id_cand": cid,
+                                            "id_req": req_sel_id,
+                                            "nombre_cand": c_row["NOMBRE_CANDIDATO"],
+                                            "cedula": str(c_row["CEDULA"]),
+                                            "doc_key": doc_k_sel,
+                                            "filename": f"{doc_k_sel}_{fname_f}",
+                                            "mimeType": mime_f,
+                                            "base64": b64_str
+                                        }, f"⏳ Subiendo {dict(docs_req_cand)[doc_k_sel]} a Drive...")
+                                        limpiar_cache()
+                                        st.success("✅ Documento subido a Drive.")
+                                        time.sleep(0.8)
+                                        st.rerun()
+                                    except Exception as e:
+                                        st.error(f"❌ No se pudo subir el documento: {e}")
             else:
                 st.info("Aún no hay candidatos postulados para esta vacante. Registra el primero abajo:")
 
@@ -1881,8 +1912,15 @@ def render_tab_contratacion():
         except Exception:
             docs_c = {}
 
+        docs_req_jc = obtener_docs_requeridos(fila_cand_sel.get("CARGO", ""), fila_cand_sel.get("VEHICULO", ""))
+        docs_oblig_jc = [d for d in docs_req_jc if d[0] not in DOCS_OPCIONALES_KEYS]
+        cargados_jc = [d for d in docs_req_jc if d[0] in docs_c]
+        faltantes_jc = [d[1] for d in docs_oblig_jc if d[0] not in docs_c]
+
         # A. EXPEDIENTE DIGITAL Y VISOR PRIVADO DE DOCUMENTOS
-        with st.expander(f"📂 Expediente Digital y Visor de Documentos ({len(docs_c)}/8 en Drive)", expanded=True):
+        with st.expander(f"📂 Expediente Digital y Visor de Documentos ({len(cargados_jc)}/{len(docs_req_jc)} en Drive)", expanded=True):
+            if faltantes_jc:
+                st.warning(f"⚠️ **Faltan {len(faltantes_jc)} documento(s) obligatorio(s) por subir:** " + ", ".join(faltantes_jc))
             c_info, c_docs = st.columns([1.15, 1.35], gap="large")
             with c_info:
                 st.markdown(f"""
