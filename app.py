@@ -850,6 +850,8 @@ if "req_seleccionado_gh" not in st.session_state:
     st.session_state.req_seleccionado_gh = None
 if "borrador_solicitud" not in st.session_state:
     st.session_state.borrador_solicitud = None
+if "ns_edicion" not in st.session_state:
+    st.session_state.ns_edicion = None
 if "ultimo_hist_visto" not in st.session_state:
     st.session_state.ultimo_hist_visto = None
 if "kpi_filtro_activo" not in st.session_state:
@@ -967,6 +969,7 @@ with st.sidebar:
         st.session_state.usuario_actual = None
         st.session_state.req_seleccionado_gh = None
         st.session_state.borrador_solicitud = None
+        st.session_state.ns_edicion = None
         st.session_state.ultimo_hist_visto = None
         st.session_state.kpi_filtro_activo = "TODOS"
         st.session_state.doc_preview = None
@@ -1407,6 +1410,7 @@ def render_tab_nueva_solicitud():
                     "row": fila
                 }, "⏳ Radicando solicitud en el sistema, por favor espera...")
                 st.session_state.borrador_solicitud = None
+                st.session_state.ns_edicion = None
                 limpiar_cache()
                 st.success(f"🎉 Solicitud **{nuevo_id}** enviada exitosamente a Gestión Humana.")
                 time.sleep(1.5)
@@ -1415,9 +1419,12 @@ def render_tab_nueva_solicitud():
                 st.error(f"Error guardando solicitud: {e}")
 
         if c_conf2.button("✏️ No, Volver y Corregir Datos", use_container_width=True, key="btn_canc_rad"):
+            st.session_state.ns_edicion = dict(st.session_state.borrador_solicitud)
             st.session_state.borrador_solicitud = None
             st.rerun()
         return
+
+    prev = st.session_state.get("ns_edicion") or {}
 
     col_z1, col_z2, col_z3 = st.columns(3)
     jefes_lista = list(ESTRUCTURA_ZONAS.keys())
@@ -1425,41 +1432,79 @@ def render_tab_nueva_solicitud():
     if es_jefe_zona and user["nombre"] in jefes_lista:
         solicitante = col_z1.selectbox("Jefe de Zona Solicitante *", [user["nombre"]], disabled=True, key="ns_sol_jz")
     else:
-        idx_jefe = jefes_lista.index(user["nombre"]) if user["nombre"] in jefes_lista else 0
+        sol_prev = prev.get("solicitante")
+        if sol_prev in jefes_lista:
+            idx_jefe = jefes_lista.index(sol_prev)
+        else:
+            idx_jefe = jefes_lista.index(user["nombre"]) if user["nombre"] in jefes_lista else 0
         solicitante = col_z1.selectbox("Jefe de Zona Solicitante *", jefes_lista, index=idx_jefe, key="ns_sol_all")
 
     regionales_disp = list(ESTRUCTURA_ZONAS[solicitante].keys())
-    regional = col_z2.selectbox("Regional *", regionales_disp, key="ns_reg")
+    reg_prev = prev.get("regional")
+    idx_reg = regionales_disp.index(reg_prev) if reg_prev in regionales_disp else 0
+    regional = col_z2.selectbox("Regional *", regionales_disp, index=idx_reg, key="ns_reg")
+
     ciudades_disp = ESTRUCTURA_ZONAS[solicitante][regional] + ["Otra ciudad"]
-    ciudad_sel = col_z3.selectbox("Ciudad *", ciudades_disp, key="ns_ciu")
+    ciu_prev = prev.get("ciudad_sel")
+    idx_ciu = ciudades_disp.index(ciu_prev) if ciu_prev in ciudades_disp else 0
+    ciudad_sel = col_z3.selectbox("Ciudad *", ciudades_disp, index=idx_ciu, key="ns_ciu")
     
     ciudad_final = ciudad_sel
     if ciudad_sel == "Otra ciudad":
-        ciudad_final = st.text_input("Especifique el nombre de la ciudad *", key="ns_ciu_otra").strip().title()
+        ciudad_final = st.text_input(
+            "Especifique el nombre de la ciudad *",
+            value=prev.get("ciudad_otra", ""),
+            key="ns_ciu_otra"
+        ).strip().title()
 
     c_a, c_b, c_c = st.columns(3)
-    cliente = c_a.selectbox("Cliente / Operación *", CLIENTES_MAESTRO, key="ns_cli")
-    cargo = c_b.selectbox("Cargo Requerido *", CARGOS_MAESTRO, key="ns_car")
-    vehiculo = c_c.selectbox("Vehículo Requerido *", VEHICULOS_MAESTRO, key="ns_veh")
+    cli_prev = prev.get("cliente")
+    idx_cli = CLIENTES_MAESTRO.index(cli_prev) if cli_prev in CLIENTES_MAESTRO else 0
+    cliente = c_a.selectbox("Cliente / Operación *", CLIENTES_MAESTRO, index=idx_cli, key="ns_cli")
+
+    car_prev = prev.get("cargo")
+    idx_car = CARGOS_MAESTRO.index(car_prev) if car_prev in CARGOS_MAESTRO else 0
+    cargo = c_b.selectbox("Cargo Requerido *", CARGOS_MAESTRO, index=idx_car, key="ns_car")
+
+    veh_prev = prev.get("vehiculo")
+    idx_veh = VEHICULOS_MAESTRO.index(veh_prev) if veh_prev in VEHICULOS_MAESTRO else 0
+    vehiculo = c_c.selectbox("Vehículo Requerido *", VEHICULOS_MAESTRO, index=idx_veh, key="ns_veh")
 
     especificacion_vehiculo = ""
+    placa_van_sel = prev.get("placa_van", PLACAS_VAN_OPCIONES[0])
+    pico_placa_sel = prev.get("pico_placa", PICO_Y_PLACA_MOTO_OPCIONES[0])
+
     if vehiculo == "Van / Carry":
-        placa_van = st.selectbox("🚐 Tipo de Placa Requerida (Van / Carry) *", PLACAS_VAN_OPCIONES, key="ns_placa_van")
+        idx_pv = PLACAS_VAN_OPCIONES.index(placa_van_sel) if placa_van_sel in PLACAS_VAN_OPCIONES else 0
+        placa_van = st.selectbox("🚐 Tipo de Placa Requerida (Van / Carry) *", PLACAS_VAN_OPCIONES, index=idx_pv, key="ns_placa_van")
+        placa_van_sel = placa_van
         especificacion_vehiculo = f"[{placa_van}]"
     elif vehiculo in ["Moto", "Moto Eléctrica (Empresa)"]:
-        pico_placa = st.selectbox("🏍️ Restricción / Pico y Placa Requerida *", PICO_Y_PLACA_MOTO_OPCIONES, key="ns_pico_moto")
+        idx_pp = PICO_Y_PLACA_MOTO_OPCIONES.index(pico_placa_sel) if pico_placa_sel in PICO_Y_PLACA_MOTO_OPCIONES else 0
+        pico_placa = st.selectbox("🏍️ Restricción / Pico y Placa Requerida *", PICO_Y_PLACA_MOTO_OPCIONES, index=idx_pp, key="ns_pico_moto")
+        pico_placa_sel = pico_placa
         if pico_placa != "N/A (Sin restricción)":
             especificacion_vehiculo = f"[{pico_placa}]"
 
     with st.form("form_nueva_solicitud"):
         c_d, c_e, c_f, c_g = st.columns(4)
-        cantidad = c_d.number_input("Cantidad de personas *", min_value=1, max_value=50, value=1)
-        contrato = c_e.selectbox("Tipo de Contrato *", CONTRATOS_MAESTRO)
-        motivo = c_f.selectbox("Motivo de la Solicitud *", MOTIVOS_MAESTRO)
-        fecha_obj = c_g.date_input("📅 Fecha planeada de ingreso *", value=date.today() + timedelta(days=2))
+        cantidad = c_d.number_input("Cantidad de personas *", min_value=1, max_value=50, value=int(prev.get("cantidad", 1)))
+
+        con_prev = prev.get("contrato")
+        idx_con = CONTRATOS_MAESTRO.index(con_prev) if con_prev in CONTRATOS_MAESTRO else 0
+        contrato = c_e.selectbox("Tipo de Contrato *", CONTRATOS_MAESTRO, index=idx_con)
+
+        mot_prev = prev.get("motivo")
+        idx_mot = MOTIVOS_MAESTRO.index(mot_prev) if mot_prev in MOTIVOS_MAESTRO else 0
+        motivo = c_f.selectbox("Motivo de la Solicitud *", MOTIVOS_MAESTRO, index=idx_mot)
+
+        f_prev_dt = pd.to_datetime(prev.get("fecha_obj"), errors="coerce")
+        f_def = f_prev_dt.date() if not pd.isna(f_prev_dt) else (date.today() + timedelta(days=2))
+        fecha_obj = c_g.date_input("📅 Fecha planeada de ingreso *", value=f_def)
         
         observaciones = st.text_area(
             "Observaciones y Requisitos Específicos (Horarios, dirección almacén, parrilla/canastillas) *",
+            value=prev.get("obs_raw", ""),
             placeholder="Ej: Horario de lunes a sábado 8am a 5pm, almacén Éxito Country, debe tener parrilla metálica..."
         )
         
@@ -1474,13 +1519,18 @@ def render_tab_nueva_solicitud():
                     "solicitante": solicitante,
                     "regional": regional,
                     "ciudad": ciudad_final,
+                    "ciudad_sel": ciudad_sel,
+                    "ciudad_otra": ciudad_final if ciudad_sel == "Otra ciudad" else "",
                     "cliente": cliente,
                     "cargo": cargo,
                     "vehiculo": vehiculo,
+                    "placa_van": placa_van_sel,
+                    "pico_placa": pico_placa_sel,
                     "cantidad": int(cantidad),
                     "contrato": contrato,
                     "motivo": motivo,
                     "fecha_obj": fecha_obj.strftime("%Y-%m-%d"),
+                    "obs_raw": observaciones.strip(),
                     "observaciones": obs_armada
                 }
                 st.rerun()
