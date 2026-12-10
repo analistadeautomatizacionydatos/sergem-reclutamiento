@@ -583,6 +583,51 @@ def comprimir_archivo_para_drive(uploaded_file):
             pass
     return base64.b64encode(raw_bytes).decode("utf-8"), mime, fname
 
+def preparar_archivos_para_drive(uploaded_files):
+    """Si recibe 1 archivo, lo comprime normal. Si recibe 2+ imágenes, las une verticalmente en un solo JPG."""
+    if not uploaded_files:
+        raise ValueError("No se seleccionó ningún archivo.")
+    if len(uploaded_files) == 1:
+        return comprimir_archivo_para_drive(uploaded_files[0])
+
+    # Múltiples archivos: verificar que todos sean imágenes
+    for uf in uploaded_files:
+        if not (uf.type or "").startswith("image/"):
+            raise ValueError("Para subir varios archivos juntos (ej. cara delantera y trasera), todos deben ser imágenes (JPG/PNG). Si es un PDF, súbelo solo.")
+
+    if not PIL_OK:
+        raise ValueError("La librería de imágenes (Pillow) no está disponible para unir las fotos.")
+
+    imgs = []
+    target_w = 1400
+    for uf in uploaded_files:
+        im = Image.open(io.BytesIO(uf.getvalue()))
+        if im.mode in ("RGBA", "P"):
+            im = im.convert("RGB")
+        # Escalar al mismo ancho máximo manteniendo proporción
+        w, h = im.size
+        if w > target_w:
+            new_h = int(h * (target_w / float(w)))
+            im = im.resize((target_w, new_h), Image.LANCZOS)
+        imgs.append(im)
+
+    max_w = max(im.width for im in imgs)
+    sep = 24
+    total_h = sum(im.height for im in imgs) + sep * (len(imgs) - 1) + 20
+    canvas = Image.new("RGB", (max_w + 20, total_h), (255, 255, 255))
+
+    y_offset = 10
+    for im in imgs:
+        x_offset = 10 + (max_w - im.width) // 2
+        canvas.paste(im, (x_offset, y_offset))
+        y_offset += im.height + sep
+
+    buf = io.BytesIO()
+    canvas.save(buf, format="JPEG", quality=78, optimize=True)
+    raw_bytes = buf.getvalue()
+    base_name = os.path.splitext(uploaded_files[0].name)[0]
+    return base64.b64encode(raw_bytes).decode("utf-8"), "image/jpeg", f"{base_name}_unido.jpg"
+
 def descargar_archivo_privado_drive(file_id):
     url = get_apps_script_url()
     resp = requests.get(url, params={"action": "get_file", "file_id": file_id}, timeout=30)
@@ -1809,7 +1854,7 @@ def render_tab_gestion_humana():
                                     time.sleep(0.8)
                                     st.rerun()
 
-                            st.markdown("**📎 Subir Documentos a Google Drive (fotos se comprimen automáticamente · PDFs máx. 10 MB):**")
+                            st.markdown("**📎 Subir Documentos a Google Drive (puedes elegir 1 archivo o varias fotos de un mismo documento y el sistema las une automáticamente · PDFs máx. 10 MB):**")
                             d_c1, d_c2 = st.columns([1.2, 1.8])
                             doc_k_sel = d_c1.selectbox(
                                 "Documento a subir:",
@@ -1817,41 +1862,53 @@ def render_tab_gestion_humana():
                                 format_func=lambda k: dict(docs_req_cand)[k] + (" ✅" if k in docs_up else " ⏳"),
                                 key=f"dk_{cid}"
                             )
-                            up_file = d_c2.file_uploader(
-                                "Seleccionar foto o PDF",
+                            nonce_key = f"uf_nonce_{cid}"
+                            if nonce_key not in st.session_state:
+                                st.session_state[nonce_key] = 0
+                            up_files = d_c2.file_uploader(
+                                "Seleccionar foto(s) o PDF",
                                 type=["jpg", "jpeg", "png", "pdf"],
-                                key=f"uf_{cid}",
+                                accept_multiple_files=True,
+                                key=f"uf_{cid}_{doc_k_sel}_{st.session_state[nonce_key]}",
                                 label_visibility="collapsed"
                             )
                             if doc_k_sel in docs_up:
                                 st.caption("ℹ️ Este documento ya tiene un archivo cargado. Si subes uno nuevo, lo reemplazará automáticamente.")
 
-                            if up_file is not None:
-                                size_mb = len(up_file.getvalue()) / (1024 * 1024)
-                                lbl_btn_up = "🔄 Reemplazar Documento en el Expediente" if doc_k_sel in docs_up else "☁️ Subir Documento al Expediente"
-                                if up_file.type == "application/pdf" and size_mb > 10:
+                            if up_files:
+                                hay_pdf = any((uf.type == "application/pdf") for uf in up_files)
+                                pdf_grande = next((uf for uf in up_files if uf.type == "application/pdf" and len(uf.getvalue()) / (1024 * 1024) > 10), None)
+                                if len(up_files) > 1 and hay_pdf:
+                                    st.error("❌ Si vas a subir un PDF, súbelo solo. La carga múltiple es únicamente para unir 2 o más fotos (ej. ambas caras de un documento).")
+                                elif pdf_grande is not None:
+                                    size_mb = len(pdf_grande.getvalue()) / (1024 * 1024)
                                     st.error(f"❌ El PDF pesa {size_mb:.1f} MB y supera el límite de 10 MB permitido por Google Apps Script. Por favor comprímelo antes de subirlo.")
-                                elif st.button(lbl_btn_up, key=f"btn_up_{cid}", type="primary", use_container_width=True):
-                                    try:
-                                        b64_str, mime_f, fname_f = comprimir_archivo_para_drive(up_file)
-                                        enviar_post_apps_script({
-                                            "action": "upload_doc_candidato",
-                                            "actor": user["nombre"],
-                                            "id_cand": cid,
-                                            "id_req": req_sel_id,
-                                            "nombre_cand": c_row["NOMBRE_CANDIDATO"],
-                                            "cedula": str(c_row["CEDULA"]),
-                                            "doc_key": doc_k_sel,
-                                            "filename": f"{doc_k_sel}_{fname_f}",
-                                            "mimeType": mime_f,
-                                            "base64": b64_str
-                                        }, f"⏳ Subiendo {dict(docs_req_cand)[doc_k_sel]} a Drive...")
-                                        limpiar_cache()
-                                        st.success("✅ Documento guardado en Drive.")
-                                        time.sleep(0.8)
-                                        st.rerun()
-                                    except Exception as e:
-                                        st.error(f"❌ No se pudo subir el documento: {e}")
+                                else:
+                                    if len(up_files) > 1:
+                                        st.info(f"🧩 Se unirán automáticamente **{len(up_files)} fotos** en un solo archivo para **{dict(docs_req_cand)[doc_k_sel]}**.")
+                                    lbl_btn_up = "🔄 Reemplazar Documento en el Expediente" if doc_k_sel in docs_up else "☁️ Subir Documento al Expediente"
+                                    if st.button(lbl_btn_up, key=f"btn_up_{cid}", type="primary", use_container_width=True):
+                                        try:
+                                            b64_str, mime_f, fname_f = preparar_archivos_para_drive(up_files)
+                                            enviar_post_apps_script({
+                                                "action": "upload_doc_candidato",
+                                                "actor": user["nombre"],
+                                                "id_cand": cid,
+                                                "id_req": req_sel_id,
+                                                "nombre_cand": c_row["NOMBRE_CANDIDATO"],
+                                                "cedula": str(c_row["CEDULA"]),
+                                                "doc_key": doc_k_sel,
+                                                "filename": f"{doc_k_sel}_{fname_f}",
+                                                "mimeType": mime_f,
+                                                "base64": b64_str
+                                            }, f"⏳ Subiendo {dict(docs_req_cand)[doc_k_sel]} a Drive...")
+                                            st.session_state[nonce_key] += 1
+                                            limpiar_cache()
+                                            st.success("✅ Documento guardado en Drive.")
+                                            time.sleep(0.8)
+                                            st.rerun()
+                                        except Exception as e:
+                                            st.error(f"❌ No se pudo subir el documento: {e}")
 
                             if docs_up:
                                 st.divider()
