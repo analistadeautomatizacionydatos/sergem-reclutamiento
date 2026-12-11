@@ -1342,12 +1342,22 @@ def generar_reporte_gerencial_excel(df_vista, filtros_resumen, usuario_nombre):
     wb.save(buf)
     return buf.getvalue()
 
-@st.cache_data(ttl=20, show_spinner=False)
+@st.cache_data(ttl=30, show_spinner=False)
 def cargar_datos():
     url = get_apps_script_url()
-    resp = requests.get(url, timeout=25)
-    resp.raise_for_status()
-    data = resp.json()
+    last_err = None
+    for intento in range(2):
+        try:
+            resp = requests.get(url, timeout=45)
+            resp.raise_for_status()
+            data = resp.json()
+            break
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e_net:
+            last_err = e_net
+            if intento == 0:
+                time.sleep(1.2)
+            else:
+                raise last_err
     
     if data.get("status") != "ok":
         raise Exception(data.get("message", "Error desconocido en Apps Script"))
@@ -1539,15 +1549,15 @@ def filtrar_notificaciones_perfil(df_hist, user_obj, df_req_all):
     if df_limpio.empty:
         return pd.DataFrame()
 
-    # Gestión Humana: nuevas solicitudes, reactivaciones/reaperturas, desistimientos y cierre de ciclo por Camilo
+    # Gestión Humana: nuevas solicitudes, cancelaciones/cierres/pausas/reactivaciones, desistimientos y cierre de ciclo
     if "humana" in rol_u:
         mask = (
             df_limpio["ACCION"].astype(str).str.contains(
-                "Creación de solicitud|Reactivación|Cierre automático",
+                "Creación de solicitud|Reactivación|Cierre automático|Alerta documental",
                 case=False, na=False
             ) |
             df_limpio["DETALLE"].astype(str).str.contains(
-                r"Desistido|Contratado \(Ingresó\)|REAPERTURA",
+                r"Estado:\s*(?:Cancelada|Cerrada|En pausa|Activa)|Cancelad|Desistido|Contratado \(Ingresó\)|REAPERTURA",
                 case=False, na=False
             )
         )
@@ -1586,10 +1596,13 @@ def filtrar_notificaciones_perfil(df_hist, user_obj, df_req_all):
         )
         mask_ev = (
             df_limpio["ACCION"].astype(str).str.contains(
-                "Registro de candidato|Cambio estado candidato|Cierre automático|Alerta documental",
+                "Registro de candidato|Cambio estado candidato|Cierre automático|Alerta documental|Reactivación",
                 case=False, na=False
             ) |
-            df_limpio["DETALLE"].astype(str).str.contains(r"Contratado \(Ingresó\)", case=False, na=False)
+            df_limpio["DETALLE"].astype(str).str.contains(
+                r"Contratado \(Ingresó\)|Estado:\s*(?:Cancelada|Cerrada|En pausa|Activa|Contratación)",
+                case=False, na=False
+            )
         )
         return df_limpio[mask_mias & mask_ev]
 
@@ -1696,10 +1709,16 @@ def disparar_alerta_escritorio_js(eventos_lista, nonce_id):
 # CARGA INICIAL Y RESTAURACIÓN AUTOMÁTICA DE SESIÓN AL REFRESCAR (F5)
 # ==============================================================================
 try:
-    df_req_global, df_cand, df_users, df_hist, df_afil, df_tras, df_exp = cargar_datos()
+    datos_ok = cargar_datos()
+    st.session_state["_ultimo_snapshot_ok"] = datos_ok
+    df_req_global, df_cand, df_users, df_hist, df_afil, df_tras, df_exp = datos_ok
 except Exception as e:
-    st.error(f"No se pudo conectar con Google Sheets. Verifica APPS_SCRIPT_URL: {e}")
-    st.stop()
+    if "_ultimo_snapshot_ok" in st.session_state:
+        df_req_global, df_cand, df_users, df_hist, df_afil, df_tras, df_exp = st.session_state["_ultimo_snapshot_ok"]
+        st.toast("⚠️ Google Sheets tardó en responder; mostrando última sincronización válida.", icon="⏳")
+    else:
+        st.error(f"No se pudo conectar con Google Sheets. Verifica APPS_SCRIPT_URL: {e}")
+        st.stop()
 
 usuarios_activos = {}
 if not df_users.empty and "USUARIO" in df_users.columns:
@@ -1799,7 +1818,7 @@ puede_editar_contrato = (
     user["usuario"].strip().lower() in ["yesenia.beltran", "julieth.hernandez", "admin"]
 )
 
-@st.fragment(run_every="25s")
+@st.fragment(run_every="35s")
 def vigilar_actualizaciones_silenciosas():
     try:
         df_r_bg, _, _, df_h_bg, _, _, _ = cargar_datos()
