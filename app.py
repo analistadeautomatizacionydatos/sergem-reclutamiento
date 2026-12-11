@@ -455,6 +455,12 @@ COLS_TRAS = [
     "EPS_TRASLADO", "FECHA_EFECTIVA", "ESTADO", "OBSERVACIONES"
 ]
 
+AUTORIZADORES_URGENCIA = [
+    "Doña Diana",
+    "Don José",
+    "Dra. Yesenia"
+]
+
 DOCS_REQUISITOS_GH = [
     ("cedula", "1. Cédula (ambos lados)"),
     ("licencia", "2. Licencia de conducción (ambos lados)"),
@@ -468,12 +474,13 @@ DOCS_REQUISITOS_GH = [
     ("pruebas_valentin", "10. Pruebas Valentín"),
     ("encuesta_salud", "11. Encuesta de salud de los trabajadores"),
     ("cuestionario_vial", "12. Cuestionario técnico sobre seguridad vial"),
-    ("entrevista_psicologica", "13. Entrevista psicológica (ambos lados)")
+    ("entrevista_psicologica", "13. Entrevista psicológica (ambos lados)"),
+    ("foto_vehiculo", "14. Foto del vehículo (Moto / Van / Motocarguero)")
 ]
 
-DOCS_VEHICULO_KEYS = {"licencia", "tarjeta_propiedad", "soat", "tecnomecanica"}
+DOCS_VEHICULO_KEYS = {"licencia", "tarjeta_propiedad", "soat", "tecnomecanica", "foto_vehiculo"}
 DOCS_SOLO_MOTO_KEYS = {"cuestionario_vial"}
-DOCS_OPCIONALES_KEYS = {"libreta_militar", "diploma", "certificados_lab"}
+DOCS_OPCIONALES_KEYS = {"libreta_militar", "diploma", "certificados_lab", "foto_vehiculo"}
 
 PLANTILLAS_CONTRATO_MAP = {
     "01_CONTRATO_OBRA_LABOR.docx": "Mensajero con Moto — Tiempo Completo (Temporada)",
@@ -835,7 +842,7 @@ def limpiar_texto_pdf(texto):
         "🔴": "", "🟠": "", "🟡": "", "🟢": "", "⚪": "", "🔵": "", "⏸️": "",
         "🏍️": "", "🚐": "", "🛺": "", "🛒": "", "🚶": "",
         "✅": "[OK]", "✍️": "[Firma]", "🔎": "[Proceso]", "⚠️": "[Alerta]",
-        "🏥": "", "⏳": "", "🚨": "", "🎯": "", "👥": ""
+        "🏥": "", "⏳": "", "🚨": "", "🎯": "", "👥": "", "⚡": "[URGENTE]"
     }
     for k, v in reemplazos_emoji.items():
         s = s.replace(k, v)
@@ -1077,7 +1084,7 @@ def generar_reporte_gerencial_pdf(df_vista, filtros_resumen, usuario_nombre):
     for _, r in df_calc.iterrows():
         prio_txt = limpiar_texto_pdf(r.get("PRIORIDAD", ""))
         prio_color = "#0F172A"
-        if "VENCIDA" in prio_txt or "HOY" in prio_txt:
+        if "PRIORIDAD" in prio_txt or "VENCIDA" in prio_txt or "HOY" in prio_txt:
             prio_color = "#DC2626"
         elif "URGENTE" in prio_txt:
             prio_color = "#EA580C"
@@ -1403,6 +1410,12 @@ def calcular_prioridad(row):
     if estado == "En pausa":
         return "⏸️ En Pausa", 50, 999, "normal"
 
+    obs_str = str(row.get("OBSERVACIONES", ""))
+    m_urg = re.search(r"URGENTE\s*-\s*Autoriza:\s*([^\]|]+)", obs_str, flags=re.IGNORECASE)
+    if m_urg:
+        aut = m_urg.group(1).strip()
+        return f"⚡ PRIORIDAD MÁXIMA ({aut})", 0, -9999, "urgente"
+
     f_obj = pd.to_datetime(row.get("FECHA_OBJETIVO"), errors="coerce")
     if pd.isna(f_obj):
         return "🔵 Sin fecha ingreso", 40, 999, "normal"
@@ -1517,27 +1530,49 @@ def filtrar_notificaciones_perfil(df_hist, user_obj, df_req_all):
     if df_otros.empty:
         return pd.DataFrame()
 
+    # Filtrar ruido de cargas individuales de PDFs/fotos y ediciones menores de ficha
+    mask_ruido = (
+        df_otros["MODULO"].astype(str).str.strip().str.lower().isin(["expedientes", "usuarios"]) |
+        df_otros["ACCION"].astype(str).str.contains("Carga de documento|Ficha de ingreso", case=False, na=False)
+    )
+    df_limpio = df_otros[~mask_ruido].copy()
+    if df_limpio.empty:
+        return pd.DataFrame()
+
+    # Gestión Humana: nuevas solicitudes, reactivaciones/reaperturas, desistimientos y cierre de ciclo por Camilo
     if "humana" in rol_u:
-        mask = df_otros["ACCION"].astype(str).str.contains(
-            "Creación de solicitud|Reactivación|Cambio estado candidato|Actualización de vacante",
-            case=False, na=False
+        mask = (
+            df_limpio["ACCION"].astype(str).str.contains(
+                "Creación de solicitud|Reactivación|Cierre automático",
+                case=False, na=False
+            ) |
+            df_limpio["DETALLE"].astype(str).str.contains(
+                r"Desistido|Contratado \(Ingresó\)|REAPERTURA",
+                case=False, na=False
+            )
         )
-        return df_otros[mask]
+        return df_limpio[mask]
 
+    # Contratación (Juan Camilo): envíos a contratación, desistimientos y alertas documentales
     if "contrataci" in rol_u:
-        mask = df_otros["DETALLE"].astype(str).str.contains(
-            "Juan Camilo|Desistido|Contratación|Cancelada|Anular",
-            case=False, na=False
+        mask = (
+            df_limpio["ACCION"].astype(str).str.contains("Alerta documental", case=False, na=False) |
+            df_limpio["DETALLE"].astype(str).str.contains(
+                "Juan Camilo|Pasó a Contratación|Desistido|Vacante Cancelada|Anular",
+                case=False, na=False
+            )
         )
-        return df_otros[mask]
+        return df_limpio[mask]
 
+    # Afiliaciones (Alejandro): cierres de ciclo (Contratado) y retiros post-firma
     if "afiliaci" in rol_u:
-        mask = df_otros["DETALLE"].astype(str).str.contains(
-            "Contratado \\(Ingresó\\)|Desistido Post-Firma",
+        mask = df_limpio["DETALLE"].astype(str).str.contains(
+            r"Contratado \(Ingresó\)|Desistido Post-Firma",
             case=False, na=False
         )
-        return df_otros[mask]
+        return df_limpio[mask]
 
+    # Jefe de Zona: solo novedades de sus propias vacantes (candidato conseguido, enviado a JZ, contratación o ciclo cerrado)
     if "jefe de zona" in rol_u:
         mis_reqs = set(
             df_req_all[df_req_all["SOLICITANTE"].astype(str).str.strip().str.lower() == nombre_u]["ID_REQ"].astype(str).tolist()
@@ -1545,13 +1580,117 @@ def filtrar_notificaciones_perfil(df_hist, user_obj, df_req_all):
         if not mis_reqs:
             return pd.DataFrame()
         patron_reqs = "|".join([re.escape(r) for r in mis_reqs])
-        mask = (
-            df_otros["ID_REGISTRO"].astype(str).isin(mis_reqs) |
-            df_otros["ACCION"].astype(str).str.contains(patron_reqs, case=False, na=False)
+        mask_mias = (
+            df_limpio["ID_REGISTRO"].astype(str).isin(mis_reqs) |
+            df_limpio["ACCION"].astype(str).str.contains(patron_reqs, case=False, na=False)
         )
-        return df_otros[mask]
+        mask_ev = (
+            df_limpio["ACCION"].astype(str).str.contains(
+                "Registro de candidato|Cambio estado candidato|Cierre automático|Alerta documental",
+                case=False, na=False
+            ) |
+            df_limpio["DETALLE"].astype(str).str.contains(r"Contratado \(Ingresó\)", case=False, na=False)
+        )
+        return df_limpio[mask_mias & mask_ev]
 
-    return df_otros
+    # Gerencia y Administrador: todos los eventos clave del ciclo (sin ruido de archivos)
+    return df_limpio
+
+def generar_sonido_alerta_b64():
+    """Genera un timbre suave de 2 tonos en formato WAV (base64) sin depender de archivos externos."""
+    import math, struct, wave
+    sr = 16000
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        frames = bytearray()
+        # Dos notas agradables: C6 (1046.5 Hz) y E6 (1318.5 Hz)
+        for freq, dur in [(1046.5, 0.14), (1318.5, 0.24)]:
+            n = int(sr * dur)
+            for i in range(n):
+                env = min(1.0, i / 400.0) * max(0.0, 1.0 - (i / float(n)) ** 1.6)
+                val = int(14000 * env * math.sin(2.0 * math.pi * freq * i / sr))
+                frames.extend(struct.pack("<h", val))
+        wf.writeframes(bytes(frames))
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+AUDIO_ALERTA_B64 = generar_sonido_alerta_b64()
+
+def disparar_alerta_escritorio_js(eventos_lista, nonce_id):
+    """Reproduce sonido, lanza notificación nativa de Windows/navegador y parpadea el título de la pestaña."""
+    if not eventos_lista:
+        return
+    primer = eventos_lista[-1]
+    titulo = f"SERGEM · {primer['accion']}"
+    if len(eventos_lista) > 1:
+        cuerpo = f"({len(eventos_lista)} novedades) {primer['usuario']}: {primer['detalle']}"
+    else:
+        cuerpo = f"{primer['usuario']}: {primer['detalle']}"
+
+    titulo_js = json.dumps(titulo[:90])
+    cuerpo_js = json.dumps(cuerpo[:220])
+    n_cnt = len(eventos_lista)
+
+    html_alert = f"""
+    <audio id="sergem_beep_{nonce_id}" autoplay>
+        <source src="data:audio/wav;base64,{AUDIO_ALERTA_B64}" type="audio/wav">
+    </audio>
+    <script>
+    (function() {{
+        const titulo = {titulo_js};
+        const cuerpo = {cuerpo_js};
+
+        // 1. Reproducir sonido (elemento audio + respaldo Web Audio API)
+        try {{
+            const a = document.getElementById("sergem_beep_{nonce_id}");
+            if (a) {{ a.volume = 0.85; a.play().catch(function(){{}}); }}
+        }} catch(e) {{}}
+        try {{
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (AC) {{
+                const ctx = new AC();
+                const now = ctx.currentTime;
+                [1046.5, 1318.5].forEach(function(freq, idx) {{
+                    const osc = ctx.createOscillator();
+                    const g = ctx.createGain();
+                    osc.type = "sine";
+                    osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+                    g.gain.setValueAtTime(0.18, now + idx * 0.14);
+                    g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.24);
+                    osc.connect(g); g.connect(ctx.destination);
+                    osc.start(now + idx * 0.14);
+                    osc.stop(now + idx * 0.14 + 0.25);
+                }});
+            }}
+        }} catch(e) {{}}
+
+        // 2. Notificación nativa de escritorio (funciona incluso minimizado si el usuario dio permiso)
+        function lanzarNotif(win) {{
+            try {{
+                if (win && ("Notification" in win) && win.Notification.permission === "granted") {{
+                    new win.Notification(titulo, {{ body: cuerpo, tag: "sergem_alert_{nonce_id}" }});
+                    return true;
+                }}
+            }} catch(e) {{}}
+            return false;
+        }}
+        if (!lanzarNotif(window.parent)) {{
+            lanzarNotif(window);
+        }}
+
+        // 3. Aviso visual en la pestaña del navegador
+        try {{
+            const docP = window.parent.document;
+            const origTitle = docP.title.replace(/^🔔\\s*\\(\\d+\\)\\s*/, "");
+            docP.title = "🔔 ({n_cnt}) " + origTitle;
+            setTimeout(function() {{ docP.title = origTitle; }}, 12000);
+        }} catch(e) {{}}
+    }})();
+    </script>
+    """
+    components.html(html_alert, height=0, width=0)
 
 # ==============================================================================
 # CARGA INICIAL Y RESTAURACIÓN AUTOMÁTICA DE SESIÓN AL REFRESCAR (F5)
@@ -1600,6 +1739,10 @@ if "docs_local_cache" not in st.session_state:
     st.session_state.docs_local_cache = {}
 if "kit_zip_ready" not in st.session_state:
     st.session_state.kit_zip_ready = None
+if "alerta_escritorio_pendiente" not in st.session_state:
+    st.session_state.alerta_escritorio_pendiente = None
+if "alerta_nonce" not in st.session_state:
+    st.session_state.alerta_nonce = 0
 
 if st.session_state.usuario_actual is None and "session" in st.query_params:
     usuario_recuperado = validar_token_sesion(st.query_params["session"], usuarios_activos)
@@ -1661,27 +1804,50 @@ def vigilar_actualizaciones_silenciosas():
     try:
         df_r_bg, _, _, df_h_bg, _, _, _ = cargar_datos()
         notifs_bg = filtrar_notificaciones_perfil(df_h_bg, user, df_r_bg)
-        if not notifs_bg.empty:
+        total_n = len(notifs_bg)
+        if total_n > 0:
             notifs_bg = notifs_bg.copy()
             notifs_bg["FECHA_HORA_STR"] = notifs_bg["FECHA_HORA"].astype(str).str.strip()
-            ultima_marca = notifs_bg["FECHA_HORA_STR"].iloc[-1]
+            ult = notifs_bg.iloc[-1]
+            firma_actual = (total_n, str(ult["FECHA_HORA_STR"]), str(ult.get("ACCION", "")), str(ult.get("DETALLE", "")))
 
             if st.session_state.ultimo_hist_visto is None:
-                st.session_state.ultimo_hist_visto = ultima_marca
-            elif ultima_marca > st.session_state.ultimo_hist_visto:
-                nuevos = notifs_bg[notifs_bg["FECHA_HORA_STR"] > st.session_state.ultimo_hist_visto]
-                st.session_state.ultimo_hist_visto = ultima_marca
-                for _, ev in nuevos.tail(2).iterrows():
-                    st.toast(
-                        f"🔔 **Actualización ({ev['USUARIO']}):** {ev['ACCION']} — {ev['DETALLE']}",
-                        icon="🚨"
-                    )
-                time.sleep(0.8)
+                st.session_state.ultimo_hist_visto = firma_actual
+            elif firma_actual != st.session_state.ultimo_hist_visto:
+                prev_cnt = st.session_state.ultimo_hist_visto[0] if isinstance(st.session_state.ultimo_hist_visto, tuple) else total_n - 1
+                diff = max(1, total_n - prev_cnt)
+                nuevos = notifs_bg.tail(min(diff, 3))
+                st.session_state.ultimo_hist_visto = firma_actual
+
+                lista_ev = []
+                for _, ev in nuevos.iterrows():
+                    lista_ev.append({
+                        "usuario": str(ev.get("USUARIO", "")),
+                        "accion": str(ev.get("ACCION", "")),
+                        "detalle": str(ev.get("DETALLE", "")),
+                        "id_reg": str(ev.get("ID_REGISTRO", ""))
+                    })
+                st.session_state.alerta_nonce += 1
+                st.session_state.alerta_escritorio_pendiente = (st.session_state.alerta_nonce, lista_ev)
                 st.rerun(scope="app")
+        else:
+            if st.session_state.ultimo_hist_visto is None:
+                st.session_state.ultimo_hist_visto = (0, "", "", "")
     except Exception:
         pass
 
 vigilar_actualizaciones_silenciosas()
+
+# Disparar toast + sonido + notificación nativa de Windows si hay alerta nueva
+if st.session_state.alerta_escritorio_pendiente is not None:
+    nonce_al, evs_al = st.session_state.alerta_escritorio_pendiente
+    for ev in evs_al:
+        st.toast(
+            f"🔔 **{ev['accion']}** ({ev['usuario']}): {ev['detalle']}",
+            icon="🚨"
+        )
+    disparar_alerta_escritorio_js(evs_al, nonce_al)
+    st.session_state.alerta_escritorio_pendiente = None
 
 # ==============================================================================
 # BARRA LATERAL Y CABECERA INSTITUCIONAL
@@ -1718,12 +1884,86 @@ with st.sidebar:
         st.session_state.exp_open_cand = None
         st.session_state.docs_local_cache = {}
         st.session_state.kit_zip_ready = None
+        st.session_state.alerta_escritorio_pendiente = None
         if "session" in st.query_params:
             del st.query_params["session"]
         st.rerun()
 
     st.divider()
+    st.caption("🔔 **Alertas en Escritorio y Sonido:**")
+    components.html(f"""
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; padding: 2px 0;">
+        <button id="btnActivarAlertas" style="width:100%; background:#1E293B; color:#FFF; border:none; border-radius:7px; padding:8px 10px; font-size:12.5px; font-weight:600; cursor:pointer; margin-bottom:6px;">
+            🔔 Activar Alertas y Sonido
+        </button>
+        <div id="estadoAlertas" style="font-size:11.5px; color:#475569; text-align:center;">Verificando permisos...</div>
+    </div>
+    <audio id="testBeep" preload="auto">
+        <source src="data:audio/wav;base64,{AUDIO_ALERTA_B64}" type="audio/wav">
+    </audio>
+    <script>
+    (function() {{
+        const btn = document.getElementById("btnActivarAlertas");
+        const stEl = document.getElementById("estadoAlertas");
+        const audio = document.getElementById("testBeep");
+
+        function getNotifObj() {{
+            try {{ if (window.parent && "Notification" in window.parent) return window.parent.Notification; }} catch(e) {{}}
+            if ("Notification" in window) return window.Notification;
+            return null;
+        }}
+
+        function actualizarUI() {{
+            const N = getNotifObj();
+            if (!N) {{
+                stEl.innerHTML = "⚠️ Navegador sin soporte de escritorio (solo sonido).";
+                return;
+            }}
+            if (N.permission === "granted") {{
+                btn.innerText = "🔊 Probar Alerta y Sonido";
+                btn.style.background = "#059669";
+                stEl.innerHTML = "✅ Alertas activas (funciona minimizado)";
+                stEl.style.color = "#059669";
+            }} else if (N.permission === "denied") {{
+                btn.innerText = "🔇 Permiso bloqueado en Chrome";
+                btn.style.background = "#64748B";
+                stEl.innerHTML = "Habilita notificaciones en el candado de la barra URL.";
+                stEl.style.color = "#DC2626";
+            }} else {{
+                btn.innerText = "🔔 Activar Alertas y Sonido";
+                btn.style.background = "#1E293B";
+                stEl.innerHTML = "Haz clic una vez para recibir avisos minimizado.";
+            }}
+        }}
+
+        function sonar() {{
+            try {{ audio.currentTime = 0; audio.volume = 0.85; audio.play().catch(function(){{}}); }} catch(e) {{}}
+        }}
+
+        btn.addEventListener("click", function() {{
+            sonar();
+            const N = getNotifObj();
+            if (!N) return;
+            if (N.permission === "granted") {{
+                try {{ new N("SERGEM · Alertas Activas", {{ body: "Las notificaciones de escritorio y sonido funcionan correctamente." }}); }} catch(e) {{}}
+            }} else {{
+                N.requestPermission().then(function(p) {{
+                    actualizarUI();
+                    if (p === "granted") {{
+                        try {{ new N("SERGEM · Alertas Activadas", {{ body: "Recibirás avisos aquí aunque minimices el navegador." }}); }} catch(e) {{}}
+                    }}
+                }});
+            }}
+        }});
+
+        actualizarUI();
+    }})();
+    </script>
+    """, height=76)
+
+    st.divider()
     st.caption("🚦 **Semáforo de Prioridad:**")
+    st.caption("⚡ Prioridad máxima (autorizada)")
     st.caption("🔴 Vencida o ingresa hoy")
     st.caption("🟠 Urgente (1 a 2 días)")
     st.caption("🟡 Próxima (3 a 5 días)")
@@ -2076,7 +2316,129 @@ def render_tab_tablero():
 
     if es_jefe_zona or "admin" in permisos:
         st.divider()
-        with st.expander("📢 Reportar Novedad sobre Candidato o Vacante (Ej: Desistido / No llegó a firmar)", expanded=es_jefe_zona):
+        # PANEL DE DATOS DE CONTACTO Y FOTO DEL VEHÍCULO PARA JEFES DE ZONA (Y GERENCIA/ADMIN)
+        reqs_ab_ids = set(df_req[df_req["ESTADO"].isin(["Activa", "Contratación", "En pausa"])]["ID_REQ"].astype(str).tolist())
+        cands_vis_jz = pd.DataFrame()
+        if not df_cand.empty and reqs_ab_ids:
+            cands_vis_jz = df_cand[
+                (df_cand["ID_REQ"].astype(str).isin(reqs_ab_ids)) &
+                (~df_cand["ESTADO_CANDIDATO"].isin([
+                    "Desistido (Reportado por Jefe de Zona)",
+                    "Desistido Post-Firma (Reportado por Jefe de Zona)",
+                    "Vacante Cancelada - Pendiente Anular Carpeta",
+                    "Desistido - Documentos Anulados (Camilo)",
+                    "Desiste / No contesta",
+                    "Rechazado"
+                ]))
+            ].copy()
+
+        n_env_jz = int((cands_vis_jz["ESTADO_CANDIDATO"] == "Enviado a Jefe de Zona").sum()) if not cands_vis_jz.empty else 0
+        tit_cands_jz = (
+            f"👥 Candidatos en Mis Vacantes — Datos de Contacto y Foto del Vehículo ({len(cands_vis_jz)} en proceso · {n_env_jz} enviado(s) a Jefe de Zona)"
+            if es_jefe_zona else
+            f"👥 Candidatos en Vacantes Abiertas — Datos de Contacto y Foto del Vehículo ({len(cands_vis_jz)} en proceso · {n_env_jz} enviado(s) a Jefe de Zona)"
+        )
+        with st.expander(tit_cands_jz, expanded=(es_jefe_zona and n_env_jz > 0)):
+            if cands_vis_jz.empty:
+                st.info("Aún no hay candidatos activos registrados por Gestión Humana para las vacantes abiertas.")
+            else:
+                cands_vis_jz = cands_vis_jz.merge(
+                    df_req[["ID_REQ", "CIUDAD", "CLIENTE", "CARGO", "VEHICULO", "SOLICITANTE"]],
+                    on="ID_REQ",
+                    how="left"
+                )
+                # Priorizar los que están en etapa "Enviado a Jefe de Zona" arriba del todo
+                cands_vis_jz["_ORD_ETAPA"] = cands_vis_jz["ESTADO_CANDIDATO"].apply(
+                    lambda e: 0 if e == "Enviado a Jefe de Zona" else (1 if e != "Contratado (Ingresó)" else 2)
+                )
+                cands_vis_jz = cands_vis_jz.sort_values(by=["_ORD_ETAPA", "FECHA_REGISTRO"], ascending=[True, False])
+
+                c_fjz1, c_fjz2 = st.columns([1.4, 1.6])
+                solo_env_jz = c_fjz1.checkbox(
+                    "Mostrar solo 'Enviado a Jefe de Zona'",
+                    value=(es_jefe_zona and n_env_jz > 0),
+                    key="chk_solo_env_jz"
+                )
+                busq_cjz = c_fjz2.text_input(
+                    "Buscar candidato por nombre, ciudad, cliente o placa:",
+                    placeholder="Ej: Carlos, Cali, Éxito, ABC12D...",
+                    key="busq_cand_jz",
+                    label_visibility="collapsed"
+                ).strip()
+
+                df_cjz_show = cands_vis_jz.copy()
+                if solo_env_jz:
+                    df_cjz_show = df_cjz_show[df_cjz_show["ESTADO_CANDIDATO"] == "Enviado a Jefe de Zona"]
+                if busq_cjz:
+                    b_jz = re.escape(busq_cjz)
+                    df_cjz_show = df_cjz_show[
+                        df_cjz_show["NOMBRE_CANDIDATO"].astype(str).str.contains(b_jz, case=False, na=False) |
+                        df_cjz_show["CEDULA"].astype(str).str.contains(b_jz, case=False, na=False) |
+                        df_cjz_show["CIUDAD"].astype(str).str.contains(b_jz, case=False, na=False) |
+                        df_cjz_show["CLIENTE"].astype(str).str.contains(b_jz, case=False, na=False) |
+                        df_cjz_show["PLACA_VEHICULO"].astype(str).str.contains(b_jz, case=False, na=False)
+                    ]
+
+                if df_cjz_show.empty:
+                    st.info("No hay candidatos con ese filtro.")
+                else:
+                    for _, rc_jz in df_cjz_show.iterrows():
+                        cid_jz = rc_jz["ID_CAND"]
+                        exp_jz = df_exp[df_exp["ID_CAND"] == cid_jz].iloc[0].to_dict() if (not df_exp.empty and cid_jz in df_exp["ID_CAND"].values) else {}
+                        try:
+                            docs_jz = json.loads(exp_jz.get("DOCS_JSON", "{}") or "{}")
+                        except Exception:
+                            docs_jz = {}
+                        if cid_jz in st.session_state.docs_local_cache:
+                            docs_jz.update(st.session_state.docs_local_cache[cid_jz])
+
+                        tel_raw = str(rc_jz.get("TELEFONO", "") or "").strip()
+                        tel_digits = re.sub(r"\D", "", tel_raw)
+                        wa_url = f"https://wa.me/57{tel_digits}" if len(tel_digits) == 10 else (f"https://wa.me/{tel_digits}" if len(tel_digits) >= 11 else "")
+
+                        with st.container(border=True):
+                            jc1, jc2 = st.columns([2.1, 0.9])
+                            etq_est_jz = "🟡 **ENVIADO A JEFE DE ZONA**" if rc_jz["ESTADO_CANDIDATO"] == "Enviado a Jefe de Zona" else f"`{rc_jz['ESTADO_CANDIDATO']}`"
+                            dir_txt = f"{exp_jz.get('DIRECCION', '')} {exp_jz.get('BARRIO', '')}".strip()
+                            jc1.markdown(
+                                f"**{rc_jz['NOMBRE_CANDIDATO']}** ({rc_jz['ID_REQ']} · {rc_jz['CIUDAD']} — {rc_jz['CLIENTE']}) &nbsp;|&nbsp; {etq_est_jz}\n\n"
+                                f"🪪 **CC:** `{rc_jz['CEDULA'] or 'N/R'}` &nbsp;|&nbsp; 📞 **Tel/WhatsApp:** `{tel_raw or 'N/R'}` &nbsp;|&nbsp; 🏍️ **Placa:** `{rc_jz['PLACA_VEHICULO'] or 'N/A'}`\n\n"
+                                f"💼 **Cargo:** {rc_jz['CARGO']} ({rc_jz['VEHICULO']})"
+                                + (f" &nbsp;|&nbsp; 📍 **Dir/Barrio:** {dir_txt}" if dir_txt else "")
+                                + (f" &nbsp;|&nbsp; ✉️ **Correo:** {exp_jz.get('CORREO')}" if exp_jz.get("CORREO") else "")
+                                + (f"\n\n📝 **Notas GH:** {rc_jz['NOTAS_SEGUIMIENTO']}" if str(rc_jz.get("NOTAS_SEGUIMIENTO", "")).strip() else "")
+                            )
+                            with jc2:
+                                if wa_url:
+                                    st.link_button("💬 Abrir WhatsApp", wa_url, use_container_width=True)
+                                if "foto_vehiculo" in docs_jz:
+                                    if st.button("📸 Ver Foto Vehículo", key=f"ver_veh_jz_{cid_jz}", type="primary", use_container_width=True):
+                                        try:
+                                            with st.spinner("⏳ Cargando foto del vehículo desde Drive..."):
+                                                fbytes, fmime, fname = descargar_archivo_privado_drive(docs_jz["foto_vehiculo"]["file_id"])
+                                                st.session_state.doc_preview = {
+                                                    "cand": f"jz_{cid_jz}",
+                                                    "label": f"Foto del vehículo — {rc_jz['NOMBRE_CANDIDATO']}",
+                                                    "bytes": fbytes,
+                                                    "mime": fmime,
+                                                    "name": fname
+                                                }
+                                        except Exception as e_fv:
+                                            st.error(f"No se pudo abrir la foto: {e_fv}")
+                                else:
+                                    st.caption("📷 Foto del vehículo: pendiente por subir en GH")
+
+                            if st.session_state.doc_preview and st.session_state.doc_preview.get("cand") == f"jz_{cid_jz}":
+                                dp = st.session_state.doc_preview
+                                st.divider()
+                                p_j1, p_j2 = st.columns([3, 1])
+                                p_j1.markdown(f"**🔎 {dp['label']}** (`{dp['name']}`)")
+                                if p_j2.button("✖️ Cerrar foto", key=f"cls_jz_{cid_jz}", use_container_width=True):
+                                    st.session_state.doc_preview = None
+                                    st.rerun()
+                                mostrar_vista_previa_documento(dp)
+
+        with st.expander("📢 Reportar Novedad sobre Candidato o Vacante (Ej: Desistido / No llegó a firmar)", expanded=False):
             st.caption("Si un candidato no se presentó a firmar contrato o a trabajar, repórtalo aquí para alertar de inmediato a Contratación (Juan Camilo) y reactivar el cupo en Gestión Humana.")
             
             reqs_abiertas_zona = df_req[df_req["ESTADO"].isin(["Activa", "Contratación", "En pausa"])]
@@ -2322,6 +2684,7 @@ def render_tab_nueva_solicitud():
                 <div><b>Tipo de Contrato:</b> {b['contrato']}</div>
                 <div><b>Motivo:</b> {b['motivo']}</div>
                 <div style="grid-column: span 3;"><b>📅 Fecha Planeada de Ingreso:</b> <span style="color:#D90429; font-weight:700;">{b['fecha_obj']}</span></div>
+                {('<div style="grid-column: span 3; background:#FEE2E2; color:#B91C1C; padding:8px 10px; border-radius:6px; font-weight:700;">⚡ URGENCIA COMERCIAL (PRIORIDAD MÁXIMA) · Autorizada por: ' + b.get('autoriza_urgencia', '') + '</div>') if b.get('es_urgente') else ''}
                 <div style="grid-column: span 3; background:#F8FAFC; padding:8px; border-radius:6px;"><b>📝 Observaciones:</b> {b['observaciones']}</div>
             </div>
         </div>
@@ -2444,6 +2807,24 @@ def render_tab_nueva_solicitud():
         if pico_placa != "N/A (Sin restricción)":
             especificacion_vehiculo = f"[{pico_placa}]"
 
+    c_urg1, c_urg2 = st.columns([1.4, 1.6])
+    es_urgente_sel = c_urg1.checkbox(
+        "⚡ Marcar como URGENCIA COMERCIAL (Prioridad Máxima sobre todas las demás)",
+        value=bool(prev.get("es_urgente", False)),
+        key="ns_es_urgente"
+    )
+    autoriza_urg_sel = ""
+    if es_urgente_sel:
+        aut_prev = prev.get("autoriza_urgencia")
+        idx_aut = AUTORIZADORES_URGENCIA.index(aut_prev) if aut_prev in AUTORIZADORES_URGENCIA else 0
+        autoriza_urg_sel = c_urg2.selectbox(
+            "¿Quién autoriza esta prioridad máxima? *",
+            options=AUTORIZADORES_URGENCIA,
+            index=idx_aut,
+            key="ns_autoriza_urg"
+        )
+        st.warning(f"⚡ Esta solicitud quedará fijada en el **primer lugar de la bandeja** por encima incluso de las vencidas (Autoriza: **{autoriza_urg_sel}**).")
+
     with st.form("form_nueva_solicitud"):
         c_d, c_e, c_f, c_g = st.columns(4)
         cantidad = c_d.number_input("Cantidad de personas *", min_value=1, max_value=50, value=int(prev.get("cantidad", 1)))
@@ -2472,7 +2853,8 @@ def render_tab_nueva_solicitud():
             if not ciudad_final or not cliente or not observaciones.strip():
                 st.error("Por favor completa la ciudad, el nombre del cliente y las observaciones/horarios del servicio.")
             else:
-                obs_armada = f"{especificacion_vehiculo} {observaciones.strip()}".strip()
+                prefijo_urg = f"[⚡ URGENTE - Autoriza: {autoriza_urg_sel}]" if (es_urgente_sel and autoriza_urg_sel) else ""
+                obs_armada = f"{prefijo_urg} {especificacion_vehiculo} {observaciones.strip()}".strip()
                 st.session_state.borrador_solicitud = {
                     "solicitante": solicitante,
                     "regional": regional,
@@ -2486,6 +2868,8 @@ def render_tab_nueva_solicitud():
                     "vehiculo": vehiculo,
                     "placa_van": placa_van_sel,
                     "pico_placa": pico_placa_sel,
+                    "es_urgente": bool(es_urgente_sel),
+                    "autoriza_urgencia": autoriza_urg_sel,
                     "cantidad": int(cantidad),
                     "contrato": contrato,
                     "motivo": motivo,
@@ -3067,6 +3451,79 @@ def render_tab_contratacion():
                     st.rerun()
                 mostrar_vista_previa_documento(dp)
                 st.download_button("⬇️ Descargar este archivo", data=dp["bytes"], file_name=dp["name"], mime=dp["mime"], key=f"dl_prev_{cand_firmar}")
+
+        # A2. CORRECCIÓN DE DATOS DEL CANDIDATO Y FICHA DE INGRESO (CONTRATACIÓN)
+        with st.expander("✏️ Corregir Datos del Candidato / Ficha de Ingreso (si hubo error de digitación en GH)", expanded=False):
+            st.caption("Cualquier corrección que guardes aquí se actualiza en Google Sheets y se refleja de inmediato en el Kit de Contratación.")
+            with st.form(f"form_edit_jc_{cand_firmar}"):
+                st.markdown("**Datos principales del candidato:**")
+                jc_e1, jc_e2, jc_e3, jc_e4 = st.columns(4)
+                ed_nom = jc_e1.text_input("Nombre Completo *", value=str(fila_cand_sel.get("NOMBRE_CANDIDATO", "") or "")).strip().upper()
+                ed_ced = jc_e2.text_input("Cédula *", value=str(fila_cand_sel.get("CEDULA", "") or "")).strip()
+                ed_tel = jc_e3.text_input("Teléfono / WhatsApp", value=str(fila_cand_sel.get("TELEFONO", "") or "")).strip()
+                ed_pla = jc_e4.text_input("Placa Vehículo", value=str(fila_cand_sel.get("PLACA_VEHICULO", "") or "")).strip().upper()
+
+                st.markdown("**Datos complementarios y tallas (Ficha de Ingreso):**")
+                jc_f1, jc_f2, jc_f3 = st.columns(3)
+                ed_cor = jc_f1.text_input("Correo electrónico", value=str(exp_c.get("CORREO", "") or "")).strip()
+                ed_dir = jc_f2.text_input("Dirección", value=str(exp_c.get("DIRECCION", "") or "")).strip()
+                ed_bar = jc_f3.text_input("Barrio", value=str(exp_c.get("BARRIO", "") or "")).strip()
+
+                jc_f4, jc_f5, jc_f6 = st.columns(3)
+                ed_rod = jc_f4.text_input("Rodamiento", value=str(exp_c.get("RODAMIENTO", "") or "")).strip()
+                ed_alt = jc_f5.text_input("Altura", value=str(exp_c.get("ALTURA", "") or "")).strip()
+                ed_pes = jc_f6.text_input("Peso", value=str(exp_c.get("PESO", "") or "")).strip()
+
+                jc_t1, jc_t2, jc_t3 = st.columns(3)
+                ed_cam = jc_t1.text_input("Talla Camisa", value=str(exp_c.get("TALLA_CAMISA", "") or "")).strip().upper()
+                ed_pan = jc_t2.text_input("Talla Pantalón", value=str(exp_c.get("TALLA_PANTALON", "") or "")).strip()
+                ed_bot = jc_t3.text_input("Talla Botas", value=str(exp_c.get("TALLA_BOTAS", "") or "")).strip()
+
+                jc_c1, jc_c2 = st.columns(2)
+                ed_em1 = jc_c1.text_input("Contacto Emergencia 1", value=str(exp_c.get("CONTACTO_EMERG_1", "") or "")).strip()
+                ed_em2 = jc_c2.text_input("Contacto Emergencia 2", value=str(exp_c.get("CONTACTO_EMERG_2", "") or "")).strip()
+
+                if st.form_submit_button("💾 Guardar Correcciones del Candidato", type="primary", use_container_width=True):
+                    if not ed_nom or not ed_ced:
+                        st.error("El Nombre Completo y la Cédula son obligatorios.")
+                    else:
+                        try:
+                            enviar_post_apps_script({
+                                "action": "update_candidato_datos",
+                                "actor": user["nombre"],
+                                "id_cand": cand_firmar,
+                                "id_req": str(fila_cand_sel.get("ID_REQ", "")),
+                                "nombre_candidato": ed_nom,
+                                "cedula": ed_ced,
+                                "telefono": ed_tel,
+                                "placa_vehiculo": ed_pla
+                            }, "⏳ Actualizando datos principales del candidato...")
+
+                            enviar_post_apps_script({
+                                "action": "save_expediente",
+                                "actor": user["nombre"],
+                                "id_cand": cand_firmar,
+                                "id_req": str(fila_cand_sel.get("ID_REQ", "")),
+                                "nombre_cand": ed_nom,
+                                "correo": ed_cor,
+                                "direccion": ed_dir,
+                                "barrio": ed_bar,
+                                "rodamiento": ed_rod,
+                                "altura": ed_alt,
+                                "peso": ed_pes,
+                                "talla_camisa": ed_cam,
+                                "talla_pantalon": ed_pan,
+                                "talla_botas": ed_bot,
+                                "contacto_emerg_1": ed_em1,
+                                "contacto_emerg_2": ed_em2
+                            }, "⏳ Guardando ficha de ingreso corregida...")
+
+                            st.session_state.kit_zip_ready = None
+                            limpiar_cache()
+                            st.toast(f"✅ Datos de {ed_nom} actualizados correctamente.", icon="✏️")
+                            st.rerun()
+                        except Exception as e_ed:
+                            st.error(f"Error guardando correcciones: {e_ed}")
 
         # B. GENERADOR AUTOMÁTICO DEL KIT DE CONTRATACIÓN (.ZIP)
         with st.expander("📦 Generar Kit de Contratación Automático (Word diligenciados + PDFs)", expanded=False):
