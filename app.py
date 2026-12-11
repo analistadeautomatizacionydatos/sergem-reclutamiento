@@ -1945,8 +1945,9 @@ def render_tab_tablero():
         }
     )
 
-    # Exportación Gerencial a Excel y PDF (KPIs + Gráficos + Tabla filtrada)
-    if not df_vista.empty:
+    # Exportación Gerencial a Excel y PDF (Exclusivo Gerencia y Administrador)
+    puede_exportar_gerencial = any(x in str(rol).strip().lower() for x in ["gerencia", "admin"])
+    if not df_vista.empty and puede_exportar_gerencial:
         partes_filt = []
         if filtro_estado:
             partes_filt.append("Estados: " + ", ".join(filtro_estado))
