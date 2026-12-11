@@ -423,6 +423,7 @@ ESTADOS_CANDIDATO = [
     "Validando documentos / Vehículo",
     "Aprobado - Pasa a Contratación (Juan Camilo)",
     "Contratado (Ingresó)",
+    "Desistido Post-Firma (Reportado por Jefe de Zona)",
     "Desistido (Reportado por Jefe de Zona)",
     "Vacante Cancelada - Pendiente Anular Carpeta",
     "Desistido - Documentos Anulados (Camilo)",
@@ -1455,6 +1456,56 @@ def extraer_persona_historica(obs_str):
             return nombre
     return ""
 
+def preparar_busqueda_reapertura(df_reqs_cerr, df_cands_all):
+    """Agrega nombres/cédulas de trabajadores contratados a cada vacante cerrada para buscar y mostrar fácil."""
+    df_out = df_reqs_cerr.copy()
+    mapa_noms_disp = {}
+    mapa_busq_cand = {}
+
+    if not df_cands_all.empty:
+        c_contr = df_cands_all[df_cands_all["ESTADO_CANDIDATO"] == "Contratado (Ingresó)"]
+        for rid, grp in c_contr.groupby("ID_REQ"):
+            noms = [str(n).strip() for n in grp["NOMBRE_CANDIDATO"].dropna().tolist() if str(n).strip()]
+            ceds = [str(c).strip() for c in grp["CEDULA"].dropna().tolist() if str(c).strip()]
+            if noms:
+                if len(noms) <= 3:
+                    mapa_noms_disp[rid] = ", ".join(noms)
+                else:
+                    mapa_noms_disp[rid] = ", ".join(noms[:3]) + f" (+{len(noms) - 3} más)"
+            mapa_busq_cand[rid] = " ".join(noms + ceds)
+
+        # También incluir nombres/cédulas de otros candidatos en el texto de búsqueda por si buscan un desistido
+        for rid, grp in df_cands_all.groupby("ID_REQ"):
+            noms_all = [str(n).strip() for n in grp["NOMBRE_CANDIDATO"].dropna().tolist() if str(n).strip()]
+            ceds_all = [str(c).strip() for c in grp["CEDULA"].dropna().tolist() if str(c).strip()]
+            prev_txt = mapa_busq_cand.get(rid, "")
+            mapa_busq_cand[rid] = (prev_txt + " " + " ".join(noms_all + ceds_all)).strip()
+
+    def _nom_visible(row):
+        rid = row["ID_REQ"]
+        if rid in mapa_noms_disp and mapa_noms_disp[rid]:
+            return mapa_noms_disp[rid]
+        hist_n = extraer_persona_historica(row.get("OBSERVACIONES", ""))
+        return hist_n if hist_n else "Sin trabajador registrado"
+
+    def _txt_busqueda(row):
+        rid = row["ID_REQ"]
+        partes = [
+            str(rid),
+            str(row.get("CIUDAD", "")),
+            str(row.get("CLIENTE", "")),
+            str(row.get("SOLICITANTE", "")),
+            str(row.get("CARGO", "")),
+            str(row.get("ESTADO", "")),
+            mapa_busq_cand.get(rid, ""),
+            extraer_persona_historica(row.get("OBSERVACIONES", ""))
+        ]
+        return " ".join(partes)
+
+    df_out["_NOMBRES_REAB"] = df_out.apply(_nom_visible, axis=1)
+    df_out["_BUSQ_REAB"] = df_out.apply(_txt_busqueda, axis=1)
+    return df_out
+
 def filtrar_notificaciones_perfil(df_hist, user_obj, df_req_all):
     if df_hist.empty or "FECHA_HORA" not in df_hist.columns:
         return pd.DataFrame()
@@ -1482,7 +1533,7 @@ def filtrar_notificaciones_perfil(df_hist, user_obj, df_req_all):
 
     if "afiliaci" in rol_u:
         mask = df_otros["DETALLE"].astype(str).str.contains(
-            "Contratado \\(Ingresó\\)",
+            "Contratado \\(Ingresó\\)|Desistido Post-Firma",
             case=False, na=False
         )
         return df_otros[mask]
@@ -1731,6 +1782,7 @@ if not df_req.empty:
         ])]
         df_c_des = df_cand[df_cand["ESTADO_CANDIDATO"].isin([
             "Desistido (Reportado por Jefe de Zona)",
+            "Desistido Post-Firma (Reportado por Jefe de Zona)",
             "Vacante Cancelada - Pendiente Anular Carpeta",
             "Desistido - Documentos Anulados (Camilo)"
         ])]
@@ -2045,6 +2097,7 @@ def render_tab_tablero():
                     (df_cand["ID_REQ"] == req_nov) &
                     (~df_cand["ESTADO_CANDIDATO"].isin([
                         "Desistido (Reportado por Jefe de Zona)",
+                        "Desistido Post-Firma (Reportado por Jefe de Zona)",
                         "Vacante Cancelada - Pendiente Anular Carpeta",
                         "Desistido - Documentos Anulados (Camilo)",
                         "Desiste / No contesta",
@@ -2104,6 +2157,149 @@ def render_tab_tablero():
                         st.rerun()
                     except Exception as e:
                         st.error(f"Error registrando novedad: {e}")
+
+        # Bloque de reapertura de vacantes cerradas/canceladas (Jefe de Zona: solo las suyas; Gerencia/Admin: todas)
+        puede_reabrir_tab = (
+            es_jefe_zona or
+            any(x in str(rol).strip().lower() for x in ["gerencia", "admin"])
+        )
+        if puede_reabrir_tab:
+            titulo_reab = (
+                "🔓 Reabrir Mis Vacantes Cerradas o Canceladas (Abandono Post-Firma / Reactivación)"
+                if es_jefe_zona else
+                "🔓 Reabrir Vacante Cerrada o Cancelada (Abandono Post-Firma / Reactivación)"
+            )
+            with st.expander(titulo_reab, expanded=False):
+                st.caption(
+                    "Si una persona ya firmó contrato y cerró la vacante pero no se presentó a trabajar o abandonó el puesto, "
+                    "reactívala aquí. El cupo volverá automáticamente a Gestión Humana y se generará alerta de retiro/liquidación "
+                    "para Contratación (Juan Camilo) y Afiliaciones (Alejandro)."
+                )
+                reqs_cerr_disp = df_req[df_req["ESTADO"].isin(["Cerrada", "Cancelada"])].copy()
+                if reqs_cerr_disp.empty:
+                    st.info("No hay vacantes cerradas o canceladas disponibles para reactivar.")
+                else:
+                    reqs_cerr_disp = preparar_busqueda_reapertura(reqs_cerr_disp.iloc[::-1], df_cand)
+                    busq_reab_tab = st.text_input(
+                        "🔍 Buscar vacante cerrada por nombre del trabajador, cédula, cliente, ciudad o ID:",
+                        placeholder="Ej: Juan Pérez, Éxito, Bogotá, 100523...",
+                        key="tab_busq_reabrir"
+                    ).strip()
+                    if busq_reab_tab:
+                        reqs_cerr_filt = reqs_cerr_disp[
+                            reqs_cerr_disp["_BUSQ_REAB"].str.contains(re.escape(busq_reab_tab), case=False, na=False)
+                        ]
+                    else:
+                        reqs_cerr_filt = reqs_cerr_disp
+
+                    if reqs_cerr_filt.empty:
+                        st.warning(f"No se encontraron vacantes cerradas/canceladas que coincidan con '{busq_reab_tab}'.")
+                    else:
+                        r_c1, r_c2 = st.columns([1.55, 1.45])
+                        req_reab_tab = r_c1.selectbox(
+                            "1. Seleccione la vacante cerrada/cancelada a reactivar:",
+                            options=reqs_cerr_filt["ID_REQ"].tolist(),
+                            format_func=lambda x: (
+                                f"{x} | {reqs_cerr_filt.loc[reqs_cerr_filt['ID_REQ']==x, 'CIUDAD'].values[0]} — "
+                                f"{reqs_cerr_filt.loc[reqs_cerr_filt['ID_REQ']==x, 'CLIENTE'].values[0]} | "
+                                f"👤 {reqs_cerr_filt.loc[reqs_cerr_filt['ID_REQ']==x, '_NOMBRES_REAB'].values[0]} "
+                                f"({reqs_cerr_filt.loc[reqs_cerr_filt['ID_REQ']==x, 'ESTADO'].values[0]})"
+                            ),
+                            key="tab_sel_reabrir_req"
+                        )
+
+                        cands_contr_tab = df_cand[
+                            (df_cand["ID_REQ"] == req_reab_tab) &
+                            (df_cand["ESTADO_CANDIDATO"] == "Contratado (Ingresó)")
+                        ] if not df_cand.empty else pd.DataFrame()
+
+                        opc_cand_reab = []
+                        mapa_cand_reab = {}
+                        idx_cand_def = 0
+                        if not cands_contr_tab.empty:
+                            for i_c, (_, rc) in enumerate(cands_contr_tab.iterrows()):
+                                etq = f"{rc['ID_CAND']} - {rc['NOMBRE_CANDIDATO']} (CC: {rc['CEDULA'] or 'N/R'} · Ingreso: {rc['FECHA_INGRESO'] or 'N/R'})"
+                                opc_cand_reab.append(etq)
+                                mapa_cand_reab[etq] = rc
+                                if busq_reab_tab and (
+                                    busq_reab_tab.lower() in str(rc["NOMBRE_CANDIDATO"]).lower() or
+                                    busq_reab_tab.lower() in str(rc["CEDULA"]).lower()
+                                ):
+                                    idx_cand_def = i_c
+                            opc_cand_reab.append("(No retirar trabajador — solo cambiar estado de la vacante)")
+                        else:
+                            opc_cand_reab.append("(Sin trabajador contratado registrado — solo reactivar vacante)")
+
+                        cand_reab_sel = r_c2.selectbox(
+                            "2. Trabajador que no se presentó / abandonó (libera el cupo en GH):",
+                            options=opc_cand_reab,
+                            index=idx_cand_def,
+                            key="tab_sel_reabrir_cand"
+                        )
+
+                        fila_req_reab = reqs_cerr_disp[reqs_cerr_disp["ID_REQ"] == req_reab_tab].iloc[0]
+                        if not cands_contr_tab.empty and cand_reab_sel not in mapa_cand_reab:
+                            if int(fila_req_reab.get("CANTIDAD", 1)) <= len(cands_contr_tab):
+                                st.warning("⚠️ Esta vacante ya tiene todos sus cupos marcados como contratados. Si no seleccionas el trabajador que abandonó, el contador de **Pend. GH** seguirá en 0.")
+
+                        r_c3, r_c4 = st.columns([2.0, 1.0])
+                        motivo_reab_tab = r_c3.text_input(
+                            "3. Motivo de reactivación / abandono (obligatorio para trazabilidad) *",
+                            placeholder="Ej: Firmó contrato pero no se presentó al primer día / abandonó el servicio...",
+                            key="tab_txt_motivo_reab"
+                        )
+                        nueva_f_ing_tab = r_c4.date_input(
+                            "4. Nueva fecha planeada de ingreso:",
+                            value=date.today() + timedelta(days=2),
+                            key="tab_fec_reab"
+                        )
+
+                        if st.button("🔓 Reactivar Vacante y Liberar Cupo", type="primary", key="btn_tab_reabrir_req"):
+                            if not motivo_reab_tab.strip():
+                                st.warning("Por favor escribe el motivo de la reactivación para dejar trazabilidad en la auditoría.")
+                            else:
+                                try:
+                                    ahora = datetime.now().strftime("%Y-%m-%d %H:%M")
+                                    obs_ant = str(fila_req_reab.get("OBSERVACIONES", "")).strip()
+                                    det_cand_txt = ""
+
+                                    if cand_reab_sel in mapa_cand_reab:
+                                        rc_obj = mapa_cand_reab[cand_reab_sel]
+                                        id_c_ab = str(rc_obj["ID_CAND"])
+                                        nom_c_ab = str(rc_obj["NOMBRE_CANDIDATO"])
+                                        det_cand_txt = f" | Trabajador retirado/desistido post-firma: {nom_c_ab} ({id_c_ab})"
+                                        enviar_post_apps_script({
+                                            "action": "update_candidato_estado",
+                                            "actor": user["nombre"],
+                                            "id_cand": id_c_ab,
+                                            "id_req": req_reab_tab,
+                                            "estado_candidato": "Desistido Post-Firma (Reportado por Jefe de Zona)",
+                                            "nota_extra": f"[{date.today()} - {user['nombre']}] Abandono/Desistimiento post-firma: {motivo_reab_tab.strip()}",
+                                            "reactivar_req": True
+                                        }, f"⏳ Liberando cupo de {nom_c_ab} y notificando a Contratación y Afiliaciones...")
+
+                                    nota_reap = f"[{date.today()} - {user['nombre']}] REAPERTURA ({fila_req_reab['ESTADO']} -> Activa): {motivo_reab_tab.strip()}{det_cand_txt}"
+                                    obs_nueva = f"{obs_ant} | {nota_reap}" if obs_ant else nota_reap
+
+                                    enviar_post_apps_script({
+                                        "action": "update_requerimiento",
+                                        "actor": user["nombre"],
+                                        "id_req": req_reab_tab,
+                                        "estado": "Activa",
+                                        "fecha_objetivo": nueva_f_ing_tab.strftime("%Y-%m-%d"),
+                                        "observaciones": obs_nueva,
+                                        "ultima_actualizacion": ahora
+                                    }, f"⏳ Reactivando vacante {req_reab_tab}...")
+
+                                    limpiar_cache()
+                                    st.success(
+                                        f"✅ Vacante **{req_reab_tab}** reactivada a **Activa** con nueva fecha de ingreso **{nueva_f_ing_tab.strftime('%Y-%m-%d')}**. "
+                                        "Gestión Humana, Contratación y Afiliaciones ya pueden ver el movimiento."
+                                    )
+                                    time.sleep(1.4)
+                                    st.rerun()
+                                except Exception as e:
+                                    st.error(f"Error reactivando vacante: {e}")
 
 def render_tab_nueva_solicitud():
     st.subheader("Radicar Nueva Solicitud de Personal")
@@ -2739,6 +2935,7 @@ def render_tab_contratacion():
     mask_alerta = (
         df_cand_req["ESTADO_CANDIDATO"].isin([
             "Desistido (Reportado por Jefe de Zona)",
+            "Desistido Post-Firma (Reportado por Jefe de Zona)",
             "Vacante Cancelada - Pendiente Anular Carpeta"
         ]) |
         (
@@ -3060,6 +3257,7 @@ def render_tab_contratacion():
             "Contratado (Ingresó)",
             "Desistido - Documentos Anulados (Camilo)",
             "Desistido (Reportado por Jefe de Zona)",
+            "Desistido Post-Firma (Reportado por Jefe de Zona)",
             "Vacante Cancelada - Pendiente Anular Carpeta"
         ])
     ].copy()
@@ -3086,6 +3284,86 @@ def render_tab_afiliaciones():
     sub_af, sub_tr = st.tabs(["📋 Afiliaciones de Ingresos", "🔄 Traslados EPS / AFP"])
 
     with sub_af:
+        # Alerta independiente de retiros por desistimiento post-firma (solo Obra o Labor)
+        if not df_cand.empty:
+            cand_post = df_cand[
+                (df_cand["ESTADO_CANDIDATO"] == "Desistido Post-Firma (Reportado por Jefe de Zona)") |
+                (
+                    (df_cand["ESTADO_CANDIDATO"] == "Desistido - Documentos Anulados (Camilo)") &
+                    (df_cand["NOTAS_SEGUIMIENTO"].astype(str).str.contains("post-firma", case=False, na=False))
+                )
+            ].copy()
+            if not cand_post.empty:
+                cand_post = cand_post.merge(
+                    df_req_global[["ID_REQ", "CIUDAD", "CLIENTE", "CARGO", "CONTRATO", "SOLICITANTE"]],
+                    on="ID_REQ",
+                    how="left"
+                )
+                mask_p_ret = cand_post["CONTRATO"].astype(str).str.lower().str.contains("prestaci|servicios", na=False)
+                cand_post = cand_post[~mask_p_ret].copy()
+
+                if not cand_post.empty:
+                    if not df_afil.empty:
+                        af_ret_info = df_afil[["ID_CAND", "ID_AFIL", "EPS", "ARL", "AFP", "CAJA", "ESTADO_TRAMITE", "NOVEDADES"]].copy()
+                        cand_post = cand_post.merge(af_ret_info, on="ID_CAND", how="left")
+                    else:
+                        for c_r in ["ID_AFIL", "EPS", "ARL", "AFP", "CAJA", "ESTADO_TRAMITE", "NOVEDADES"]:
+                            cand_post[c_r] = ""
+                    cand_post = cand_post[cand_post["ESTADO_TRAMITE"].fillna("") != "⬜ Retiro / Desistido OK"].copy()
+
+                if not cand_post.empty:
+                    st.error(
+                        f"🚨 **ALERTA DE RETIRO POST-FIRMA:** Hay **{len(cand_post)} colaborador(es)** que firmaron contrato pero "
+                        "no se presentaron a trabajar o abandonaron. Por favor gestiona su retiro/anulación en Seguridad Social y confirma abajo:"
+                    )
+                    st.dataframe(
+                        cand_post[[
+                            "ID_CAND", "ID_REQ", "CEDULA", "NOMBRE_CANDIDATO", "CIUDAD",
+                            "FECHA_INGRESO", "SOLICITANTE", "EPS", "NOTAS_SEGUIMIENTO"
+                        ]],
+                        use_container_width=True,
+                        hide_index=True
+                    )
+                    cr1, cr2 = st.columns([2.2, 1])
+                    cand_ret_sel = cr1.selectbox(
+                        "Seleccione colaborador para confirmar retiro / anulación atendida:",
+                        options=cand_post["ID_CAND"].tolist(),
+                        format_func=lambda x: f"{x} - {cand_post.loc[cand_post['ID_CAND']==x, 'NOMBRE_CANDIDATO'].values[0]} (CC: {cand_post.loc[cand_post['ID_CAND']==x, 'CEDULA'].values[0]} · {cand_post.loc[cand_post['ID_CAND']==x, 'CIUDAD'].values[0]})",
+                        key="sel_af_ret_post"
+                    )
+                    cr2.write("")
+                    cr2.write("")
+                    if cr2.button("✅ Confirmar Retiro Atendido", use_container_width=True, key="btn_af_ret_ok"):
+                        try:
+                            fr = cand_post[cand_post["ID_CAND"] == cand_ret_sel].iloc[0]
+                            nov_prev_r = str(fr.get("NOVEDADES", "")).strip() if pd.notna(fr.get("NOVEDADES")) else ""
+                            nov_new_r = f"{nov_prev_r} | Retiro/anulación post-firma atendida por {user['nombre']} el {date.today()}".strip(" |")
+                            enviar_post_apps_script({
+                                "action": "upsert_afiliacion",
+                                "actor": user["nombre"],
+                                "id_afil": str(fr.get("ID_AFIL", "")).strip() if pd.notna(fr.get("ID_AFIL")) else "",
+                                "id_cand": cand_ret_sel,
+                                "id_req": str(fr.get("ID_REQ", "")),
+                                "cc": str(fr.get("CEDULA", "")),
+                                "fecha_ingreso": str(fr.get("FECHA_INGRESO", "")),
+                                "ciudad": str(fr.get("CIUDAD", "")),
+                                "nombre": str(fr.get("NOMBRE_CANDIDATO", "")),
+                                "eps": str(fr.get("EPS", "")).strip() if pd.notna(fr.get("EPS")) else "",
+                                "arl": str(fr.get("ARL", "")).strip() if pd.notna(fr.get("ARL")) else "",
+                                "afp": str(fr.get("AFP", "")).strip() if pd.notna(fr.get("AFP")) else "",
+                                "caja": str(fr.get("CAJA", "")).strip() if pd.notna(fr.get("CAJA")) else "",
+                                "estado_tramite": "⬜ Retiro / Desistido OK",
+                                "digitado_nomina": "NO",
+                                "novedades": nov_new_r
+                            }, "⏳ Registrando confirmación de retiro en Afiliaciones...")
+                            limpiar_cache()
+                            st.success("✅ Retiro post-firma registrado como atendido.")
+                            time.sleep(1.0)
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Error confirmando retiro: {e}")
+                    st.divider()
+
         contratados_df = pd.DataFrame()
         if not df_cand.empty:
             contratados_df = df_cand[df_cand["ESTADO_CANDIDATO"] == "Contratado (Ingresó)"].copy()
@@ -3374,68 +3652,136 @@ def render_tab_admin():
     # ==========================================================================
     # PANEL EXCLUSIVO USUARIO MÁSTER (admin): REABRIR VACANTES CERRADAS/CANCELADAS
     # ==========================================================================
-    es_master_admin = (
+    es_admin_o_gerencia = (
         user["usuario"].strip().lower() == "admin" or
-        str(rol).strip().lower() == "administrador"
+        any(x in str(rol).strip().lower() for x in ["administrador", "gerencia"])
     )
 
-    if es_master_admin:
-        with st.expander("🔓 Reabrir Vacante Cerrada o Cancelada (Exclusivo Administrador)", expanded=True):
-            st.caption("Permite reactivar una solicitud que fue cerrada o cancelada por error o por cambio de candidato, dejando trazabilidad en la bitácora.")
+    if es_admin_o_gerencia:
+        with st.expander("🔓 Reabrir Vacante Cerrada o Cancelada (Gerencia / Administrador)", expanded=True):
+            st.caption("Permite reactivar una solicitud cerrada o cancelada y, si hubo abandono post-firma, retirar al trabajador para liberar el cupo en Gestión Humana y notificar a Contratación y Afiliaciones.")
             reqs_finalizadas = df_req_global[df_req_global["ESTADO"].isin(["Cerrada", "Cancelada"])].copy()
 
             if reqs_finalizadas.empty:
                 st.info("No hay vacantes cerradas o canceladas en la base de datos.")
             else:
-                reqs_finalizadas = reqs_finalizadas.iloc[::-1]
-                col_r1, col_r2, col_r3 = st.columns([2.2, 1.1, 1.7])
+                reqs_finalizadas = preparar_busqueda_reapertura(reqs_finalizadas.iloc[::-1], df_cand)
+                busq_reab_adm = st.text_input(
+                    "🔍 Buscar vacante cerrada por nombre del trabajador, cédula, cliente, ciudad o ID:",
+                    placeholder="Ej: Juan Pérez, Éxito, Cali, 100523...",
+                    key="adm_busq_reabrir"
+                ).strip()
+                if busq_reab_adm:
+                    reqs_fin_filt = reqs_finalizadas[
+                        reqs_finalizadas["_BUSQ_REAB"].str.contains(re.escape(busq_reab_adm), case=False, na=False)
+                    ]
+                else:
+                    reqs_fin_filt = reqs_finalizadas
 
-                req_reabrir = col_r1.selectbox(
-                    "Seleccione la vacante a reactivar:",
-                    options=reqs_finalizadas["ID_REQ"].tolist(),
-                    format_func=lambda x: (
-                        f"{x} | {reqs_finalizadas.loc[reqs_finalizadas['ID_REQ']==x, 'CIUDAD'].values[0]} — "
-                        f"{reqs_finalizadas.loc[reqs_finalizadas['ID_REQ']==x, 'CLIENTE'].values[0]} "
-                        f"({reqs_finalizadas.loc[reqs_finalizadas['ID_REQ']==x, 'ESTADO'].values[0]})"
-                    ),
-                    key="adm_sel_reabrir"
-                )
-                nuevo_est_reabrir = col_r2.selectbox(
-                    "Pasar a estado:",
-                    ["Activa", "Contratación", "En pausa"],
-                    key="adm_est_reabrir"
-                )
-                motivo_reabrir = col_r3.text_input(
-                    "Motivo de reapertura (obligatorio) *",
-                    placeholder="Ej: Cambio de candidato / Requerimiento reactivado...",
-                    key="adm_motivo_reabrir"
-                )
+                if reqs_fin_filt.empty:
+                    st.warning(f"No se encontraron vacantes cerradas/canceladas que coincidan con '{busq_reab_adm}'.")
+                else:
+                    col_r1, col_r2 = st.columns([1.6, 1.4])
 
-                if st.button("🔓 Reactivar Vacante Ahora", type="primary", key="btn_adm_reabrir"):
-                    if not motivo_reabrir.strip():
-                        st.warning("Por favor indica el motivo de la reapertura para dejarlo en la auditoría.")
+                    req_reabrir = col_r1.selectbox(
+                        "Seleccione la vacante a reactivar:",
+                        options=reqs_fin_filt["ID_REQ"].tolist(),
+                        format_func=lambda x: (
+                            f"{x} | {reqs_fin_filt.loc[reqs_fin_filt['ID_REQ']==x, 'CIUDAD'].values[0]} — "
+                            f"{reqs_fin_filt.loc[reqs_fin_filt['ID_REQ']==x, 'CLIENTE'].values[0]} | "
+                            f"👤 {reqs_fin_filt.loc[reqs_fin_filt['ID_REQ']==x, '_NOMBRES_REAB'].values[0]} "
+                            f"({reqs_fin_filt.loc[reqs_fin_filt['ID_REQ']==x, 'ESTADO'].values[0]})"
+                        ),
+                        key="adm_sel_reabrir"
+                    )
+
+                    cands_contr_adm = df_cand[
+                        (df_cand["ID_REQ"] == req_reabrir) &
+                        (df_cand["ESTADO_CANDIDATO"] == "Contratado (Ingresó)")
+                    ] if not df_cand.empty else pd.DataFrame()
+
+                    opc_adm_c = []
+                    mapa_adm_c = {}
+                    idx_adm_def = 0
+                    if not cands_contr_adm.empty:
+                        for i_a, (_, rca) in enumerate(cands_contr_adm.iterrows()):
+                            etq_a = f"{rca['ID_CAND']} - {rca['NOMBRE_CANDIDATO']} (CC: {rca['CEDULA'] or 'N/R'})"
+                            opc_adm_c.append(etq_a)
+                            mapa_adm_c[etq_a] = rca
+                            if busq_reab_adm and (
+                                busq_reab_adm.lower() in str(rca["NOMBRE_CANDIDATO"]).lower() or
+                                busq_reab_adm.lower() in str(rca["CEDULA"]).lower()
+                            ):
+                                idx_adm_def = i_a
+                        opc_adm_c.append("(No retirar trabajador — solo cambiar estado)")
                     else:
-                        try:
-                            fila_r = reqs_finalizadas[reqs_finalizadas["ID_REQ"] == req_reabrir].iloc[0]
-                            obs_ant = str(fila_r.get("OBSERVACIONES", "")).strip()
-                            nota_reap = f"[{date.today()} - {user['nombre']}] REAPERTURA ({fila_r['ESTADO']} -> {nuevo_est_reabrir}): {motivo_reabrir.strip()}"
-                            obs_nueva = f"{obs_ant} | {nota_reap}" if obs_ant else nota_reap
+                        opc_adm_c.append("(Sin trabajador contratado registrado)")
 
-                            enviar_post_apps_script({
-                                "action": "update_requerimiento",
-                                "actor": user["nombre"],
-                                "id_req": req_reabrir,
-                                "estado": nuevo_est_reabrir,
-                                "observaciones": obs_nueva,
-                                "ultima_actualizacion": datetime.now().strftime("%Y-%m-%d %H:%M")
-                            }, f"⏳ Reactivando {req_reabrir} a estado '{nuevo_est_reabrir}'...")
+                    cand_reab_adm = col_r2.selectbox(
+                        "Trabajador que abandonó / liberar cupo:",
+                        options=opc_adm_c,
+                        index=idx_adm_def,
+                        key="adm_sel_reabrir_cand"
+                    )
 
-                            limpiar_cache()
-                            st.success(f"✅ Vacante **{req_reabrir}** reactivada a **{nuevo_est_reabrir}**. Ya vuelve a aparecer en el Tablero y en Gestión Humana.")
-                            time.sleep(1.2)
-                            st.rerun()
-                        except Exception as e:
-                            st.error(f"Error reactivando vacante: {e}")
+                    col_r3, col_r4, col_r5 = st.columns([1.0, 2.0, 1.0])
+                    nuevo_est_reabrir = col_r3.selectbox(
+                        "Pasar a estado:",
+                        ["Activa", "Contratación", "En pausa"],
+                        key="adm_est_reabrir"
+                    )
+                    motivo_reabrir = col_r4.text_input(
+                        "Motivo de reapertura (obligatorio) *",
+                        placeholder="Ej: Abandono post-firma / Cambio de candidato...",
+                        key="adm_motivo_reabrir"
+                    )
+                    nueva_f_adm = col_r5.date_input(
+                        "Nueva F. Ingreso:",
+                        value=date.today() + timedelta(days=2),
+                        key="adm_fec_reabrir"
+                    )
+
+                    if st.button("🔓 Reactivar Vacante Ahora", type="primary", key="btn_adm_reabrir"):
+                        if not motivo_reabrir.strip():
+                            st.warning("Por favor indica el motivo de la reapertura para dejarlo en la auditoría.")
+                        else:
+                            try:
+                                fila_r = reqs_finalizadas[reqs_finalizadas["ID_REQ"] == req_reabrir].iloc[0]
+                                obs_ant = str(fila_r.get("OBSERVACIONES", "")).strip()
+                                det_c_adm = ""
+
+                                if cand_reab_adm in mapa_adm_c:
+                                    rca_obj = mapa_adm_c[cand_reab_adm]
+                                    det_c_adm = f" | Trabajador retirado/desistido post-firma: {rca_obj['NOMBRE_CANDIDATO']} ({rca_obj['ID_CAND']})"
+                                    enviar_post_apps_script({
+                                        "action": "update_candidato_estado",
+                                        "actor": user["nombre"],
+                                        "id_cand": str(rca_obj["ID_CAND"]),
+                                        "id_req": req_reabrir,
+                                        "estado_candidato": "Desistido Post-Firma (Reportado por Jefe de Zona)",
+                                        "nota_extra": f"[{date.today()} - {user['nombre']}] Abandono/Desistimiento post-firma: {motivo_reabrir.strip()}",
+                                        "reactivar_req": (nuevo_est_reabrir == "Activa")
+                                    }, f"⏳ Liberando cupo de {rca_obj['NOMBRE_CANDIDATO']}...")
+
+                                nota_reap = f"[{date.today()} - {user['nombre']}] REAPERTURA ({fila_r['ESTADO']} -> {nuevo_est_reabrir}): {motivo_reabrir.strip()}{det_c_adm}"
+                                obs_nueva = f"{obs_ant} | {nota_reap}" if obs_ant else nota_reap
+
+                                enviar_post_apps_script({
+                                    "action": "update_requerimiento",
+                                    "actor": user["nombre"],
+                                    "id_req": req_reabrir,
+                                    "estado": nuevo_est_reabrir,
+                                    "fecha_objetivo": nueva_f_adm.strftime("%Y-%m-%d"),
+                                    "observaciones": obs_nueva,
+                                    "ultima_actualizacion": datetime.now().strftime("%Y-%m-%d %H:%M")
+                                }, f"⏳ Reactivando {req_reabrir} a estado '{nuevo_est_reabrir}'...")
+
+                                limpiar_cache()
+                                st.success(f"✅ Vacante **{req_reabrir}** reactivada a **{nuevo_est_reabrir}**. Ya vuelve a aparecer en el Tablero y en Gestión Humana.")
+                                time.sleep(1.2)
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"Error reactivando vacante: {e}")
 
         st.divider()
 
