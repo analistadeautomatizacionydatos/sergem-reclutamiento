@@ -267,6 +267,19 @@ st.markdown("""
         background-color: #B90322 !important;
     }
 
+    /* Cajas de carga de documentos compactas para subida en bloque */
+    div[data-testid="stFileUploaderDropzone"] {
+        padding: 0.42rem 0.65rem !important;
+        min-height: 0 !important;
+        background-color: #FFFFFF !important;
+    }
+    div[data-testid="stFileUploaderDropzoneInstructions"] {
+        font-size: 0.78rem !important;
+    }
+    section[data-testid="stFileUploaderDropzone"] small {
+        font-size: 0.72rem !important;
+    }
+
     @media (max-width: 768px) {
         .sergem-header { padding: 12px 14px; }
         .sergem-header h1 { font-size: 1.15rem !important; }
@@ -1493,8 +1506,8 @@ def cargar_datos():
         
     return df_req, df_cand, df_users, df_hist, df_afil, df_tras, df_exp
 
-def enviar_post_apps_script(payload, mensaje_carga="⏳ Guardando cambios en el sistema, por favor espera..."):
-    with st.spinner(mensaje_carga):
+def enviar_post_apps_script(payload, mensaje_carga="⏳ Guardando cambios en el sistema, por favor espera...", mostrar_spinner=True):
+    def _do_post():
         url = get_apps_script_url()
         resp = requests.post(url, json=payload, timeout=90)
         resp.raise_for_status()
@@ -1502,6 +1515,11 @@ def enviar_post_apps_script(payload, mensaje_carga="⏳ Guardando cambios en el 
         if res_json.get("status") != "ok":
             raise Exception(res_json.get("message", "Error guardando en Google Sheets"))
         return res_json
+
+    if mostrar_spinner:
+        with st.spinner(mensaje_carga):
+            return _do_post()
+    return _do_post()
 
 def limpiar_cache():
     st.cache_data.clear()
@@ -1649,7 +1667,7 @@ def filtrar_notificaciones_perfil(df_hist, user_obj, df_req_all):
     # Filtrar ruido de cargas individuales de PDFs/fotos y ediciones menores de ficha
     mask_ruido = (
         df_otros["MODULO"].astype(str).str.strip().str.lower().isin(["expedientes", "usuarios"]) |
-        df_otros["ACCION"].astype(str).str.contains("Carga de documento|Ficha de ingreso", case=False, na=False)
+        df_otros["ACCION"].astype(str).str.contains("Carga de documento|Ficha de ingreso|Correo afiliación", case=False, na=False)
     )
     df_limpio = df_otros[~mask_ruido].copy()
     if df_limpio.empty:
@@ -2288,6 +2306,201 @@ st.markdown(f"""
 # ==============================================================================
 # PESTAÑAS DEL SISTEMA
 # ==============================================================================
+def render_cargador_documentos_bloque(
+    cid, id_req, nom_cand, cedula_cand,
+    docs_catalogo, docs_up, key_prefix,
+    preview_cand_key, titulo_seccion,
+    opcionales_keys=None, mantener_exp_abierto=False,
+    extras_catalogo=None
+):
+    """Muestra todos los documentos en lista con su caja de carga al lado derecho y un solo botón para guardar en bloque."""
+    opt_set = set(opcionales_keys or [])
+    st.markdown(f"**{titulo_seccion}**")
+    st.caption(
+        "Arrastra o selecciona los archivos en las filas que tengas disponibles (las vacías quedan pendientes para después). "
+        "Puedes soltar 2 o más fotos en una misma fila (ej. ambas caras) y el sistema las une automáticamente. Al terminar, haz clic en el botón de guardar al final."
+    )
+
+    fb_key = f"bulk_fb_{key_prefix}_{cid}"
+    if st.session_state.get(fb_key):
+        fb_data = st.session_state.pop(fb_key)
+        if fb_data.get("ok"):
+            st.success(f"✅ Se guardaron **{len(fb_data['ok'])} documento(s)** en Drive: " + ", ".join(fb_data["ok"]))
+        if fb_data.get("err"):
+            st.error("❌ Algunos archivos no se pudieron subir: " + " | ".join(fb_data["err"]))
+
+    pendientes_subir = []
+    errores_validacion = []
+    keys_en_catalogo = {k for k, _ in docs_catalogo}
+
+    # Encabezado de columnas
+    h1, h2, h3 = st.columns([1.45, 1.95, 0.55])
+    h1.caption("**Documento**")
+    h2.caption("**Arrastrar o seleccionar archivo(s) (JPG, PNG, PDF máx. 25 MB)**")
+    h3.caption("**Vista**")
+
+    for dk, dlabel in docs_catalogo:
+        ya_cargado = (dk in docs_up)
+        n_key = f"uf_n_{key_prefix}_{cid}_{dk}"
+        if n_key not in st.session_state:
+            st.session_state[n_key] = 0
+
+        r1, r2, r3 = st.columns([1.45, 1.95, 0.55])
+        with r1:
+            if ya_cargado:
+                st.markdown(f"✅ **{dlabel}**")
+                st.caption("Cargado · sube otro si deseas reemplazar")
+            else:
+                ico = "▫️" if dk in opt_set else "⏳"
+                st.markdown(f"{ico} **{dlabel}**")
+
+        with r2:
+            up_files = st.file_uploader(
+                dlabel,
+                type=["jpg", "jpeg", "png", "pdf"],
+                accept_multiple_files=True,
+                key=f"uf_{key_prefix}_{cid}_{dk}_{st.session_state[n_key]}",
+                label_visibility="collapsed"
+            )
+            if up_files:
+                hay_pdf = any((uf.type == "application/pdf" or uf.name.lower().endswith(".pdf")) for uf in up_files)
+                pdf_gig = next(
+                    (uf for uf in up_files if (uf.type == "application/pdf" or uf.name.lower().endswith(".pdf")) and len(uf.getvalue()) / (1024 * 1024) > 35),
+                    None
+                )
+                if len(up_files) > 1 and hay_pdf:
+                    msg_e = f"{dlabel}: si subes un PDF, súbelo solo (sin mezclar con otros archivos)."
+                    st.error(f"❌ {msg_e}")
+                    errores_validacion.append(msg_e)
+                elif pdf_gig is not None:
+                    size_mb = len(pdf_gig.getvalue()) / (1024 * 1024)
+                    msg_e = f"{dlabel}: el PDF pesa {size_mb:.1f} MB y supera el límite permitido."
+                    st.error(f"❌ {msg_e}")
+                    errores_validacion.append(msg_e)
+                else:
+                    if len(up_files) > 1:
+                        st.caption(f"🧩 Se unirán {len(up_files)} fotos en un solo archivo.")
+                    pendientes_subir.append((dk, dlabel, up_files, n_key))
+
+        with r3:
+            if ya_cargado:
+                dinfo = docs_up[dk]
+                if st.button("👁️ Ver", key=f"ver_{key_prefix}_{cid}_{dk}", use_container_width=True):
+                    if mantener_exp_abierto:
+                        st.session_state.exp_open_cand = cid
+                    try:
+                        with st.spinner("⏳ Cargando documento desde Drive..."):
+                            fbytes, fmime, fname = descargar_archivo_privado_drive(dinfo["file_id"])
+                            st.session_state.doc_preview = {
+                                "cand": preview_cand_key,
+                                "label": f"{dlabel} — {nom_cand}",
+                                "bytes": fbytes,
+                                "mime": fmime,
+                                "name": fname
+                            }
+                    except Exception as e_ver:
+                        st.error(f"❌ No se pudo abrir: {e_ver}")
+            else:
+                st.markdown("<div style='text-align:center; color:#94A3B8; font-size:0.8rem; padding-top:8px;'>—</div>", unsafe_allow_html=True)
+
+        st.markdown("<hr style='margin:4px 0 8px 0; border:none; border-top:1px solid #E2E8F0;'>", unsafe_allow_html=True)
+
+    # Si existen documentos cargados previamente que no están en el catálogo filtrado actual (ej. cambio de cargo)
+    if extras_catalogo:
+        extras_presentes = [(k, lbl) for k, lbl in extras_catalogo if k in docs_up and k not in keys_en_catalogo]
+        if extras_presentes:
+            st.caption("📁 Otros documentos cargados previamente en el expediente:")
+            for dk_ex, dl_ex in extras_presentes:
+                ex1, ex2 = st.columns([3.4, 0.55])
+                ex1.markdown(f"✅ **{dl_ex}**")
+                if ex2.button("👁️ Ver", key=f"ver_ex_{key_prefix}_{cid}_{dk_ex}", use_container_width=True):
+                    if mantener_exp_abierto:
+                        st.session_state.exp_open_cand = cid
+                    try:
+                        with st.spinner("⏳ Cargando documento desde Drive..."):
+                            fbytes, fmime, fname = descargar_archivo_privado_drive(docs_up[dk_ex]["file_id"])
+                            st.session_state.doc_preview = {
+                                "cand": preview_cand_key,
+                                "label": f"{dl_ex} — {nom_cand}",
+                                "bytes": fbytes,
+                                "mime": fmime,
+                                "name": fname
+                            }
+                    except Exception as e_ex:
+                        st.error(f"❌ No se pudo abrir: {e_ex}")
+
+    n_listos = len(pendientes_subir)
+    if errores_validacion:
+        st.warning(f"⚠️ Hay {len(errores_validacion)} fila(s) con error de archivo. Corrígelas o quítalas; las demás filas válidas sí se pueden guardar.")
+
+    lbl_btn_bloque = (
+        f"☁️ Guardar Todos los Documentos Seleccionados ({n_listos})"
+        if n_listos > 0 else
+        "☁️ Selecciona uno o más archivos arriba para Guardar en Bloque"
+    )
+    if st.button(
+        lbl_btn_bloque,
+        key=f"btn_up_all_{key_prefix}_{cid}",
+        type="primary",
+        use_container_width=True,
+        disabled=(n_listos == 0)
+    ):
+        if mantener_exp_abierto:
+            st.session_state.exp_open_cand = cid
+        prog = st.progress(0.0, text=f"⏳ Iniciando carga en bloque de {n_listos} documento(s)...")
+        ok_list = []
+        err_list = []
+        for idx_u, (dk_u, dlabel_u, files_u, n_key_u) in enumerate(pendientes_subir, start=1):
+            prog.progress((idx_u - 1) / float(n_listos), text=f"⏳ Subiendo ({idx_u}/{n_listos}): {dlabel_u}...")
+            try:
+                b64_str, mime_f, fname_f = preparar_archivos_para_drive(files_u)
+                res_up = enviar_post_apps_script({
+                    "action": "upload_doc_candidato",
+                    "actor": user["nombre"],
+                    "id_cand": cid,
+                    "id_req": str(id_req or ""),
+                    "nombre_cand": str(nom_cand or ""),
+                    "cedula": str(cedula_cand or ""),
+                    "doc_key": dk_u,
+                    "filename": f"{dk_u}_{fname_f}",
+                    "mimeType": mime_f,
+                    "base64": b64_str
+                }, mostrar_spinner=False)
+                st.session_state[n_key_u] += 1
+                st.session_state.docs_local_cache.setdefault(cid, {})[dk_u] = {
+                    "file_id": res_up.get("file_id", ""),
+                    "name": f"{dk_u}_{fname_f}",
+                    "mimeType": mime_f
+                }
+                ok_list.append(dlabel_u)
+            except Exception as e_u:
+                err_list.append(f"{dlabel_u}: {e_u}")
+            prog.progress(idx_u / float(n_listos), text=f"✅ Procesado {idx_u}/{n_listos}")
+
+        prog.empty()
+        st.session_state[fb_key] = {"ok": ok_list, "err": err_list}
+        if ok_list:
+            st.toast(f"✅ {len(ok_list)} documento(s) guardado(s) en Google Drive.", icon="☁️")
+        st.rerun()
+
+    if st.session_state.doc_preview and st.session_state.doc_preview.get("cand") == preview_cand_key:
+        dp = st.session_state.doc_preview
+        st.divider()
+        p_c1, p_c2 = st.columns([3, 1])
+        p_c1.markdown(f"**🔎 Vista previa: {dp['label']}** (`{dp['name']}`)")
+        if p_c2.button("✖️ Cerrar", key=f"cls_{key_prefix}_{cid}", use_container_width=True):
+            st.session_state.doc_preview = None
+            st.rerun()
+        mostrar_vista_previa_documento(dp)
+        st.download_button(
+            "⬇️ Descargar este archivo",
+            data=dp["bytes"],
+            file_name=dp["name"],
+            mime=dp["mime"],
+            key=f"dl_prev_{key_prefix}_{cid}"
+        )
+
+
 def render_tab_tablero():
     titulo_tab = f"Mis Solicitudes Radicadas ({user['nombre']})" if es_jefe_zona else "Panorama General de Vacantes"
     st.subheader(titulo_tab)
@@ -3361,93 +3574,21 @@ def render_tab_gestion_humana():
                                     else:
                                         st.error(f"❌ No se pudo enviar el correo a Zimbra: {err_r}")
 
-                            st.markdown("**📎 Subir Documentos a Google Drive (puedes elegir 1 archivo o varias fotos de un mismo documento y el sistema las une/comprime automáticamente · PDFs máx. 25 MB):**")
-                            d_c1, d_c2 = st.columns([1.2, 1.8])
-                            doc_k_sel = d_c1.selectbox(
-                                "Documento a subir:",
-                                options=[k for k, _ in docs_req_cand],
-                                format_func=lambda k: dict(docs_req_cand)[k] + (" ✅" if k in docs_up else " ⏳"),
-                                key=f"dk_{cid}"
+                            st.divider()
+                            render_cargador_documentos_bloque(
+                                cid=cid,
+                                id_req=req_sel_id,
+                                nom_cand=c_row["NOMBRE_CANDIDATO"],
+                                cedula_cand=str(c_row["CEDULA"]),
+                                docs_catalogo=docs_req_cand,
+                                docs_up=docs_up,
+                                key_prefix="gh",
+                                preview_cand_key=f"gh_{cid}",
+                                titulo_seccion="📎 Carga en Bloque de Documentos a Google Drive (Gestión Humana):",
+                                opcionales_keys=DOCS_OPCIONALES_KEYS,
+                                mantener_exp_abierto=True,
+                                extras_catalogo=DOCS_REQUISITOS_GH
                             )
-                            nonce_key = f"uf_nonce_{cid}"
-                            if nonce_key not in st.session_state:
-                                st.session_state[nonce_key] = 0
-                            up_files = d_c2.file_uploader(
-                                "Seleccionar foto(s) o PDF",
-                                type=["jpg", "jpeg", "png", "pdf"],
-                                accept_multiple_files=True,
-                                key=f"uf_{cid}_{doc_k_sel}_{st.session_state[nonce_key]}",
-                                label_visibility="collapsed"
-                            )
-                            if doc_k_sel in docs_up:
-                                st.caption("ℹ️ Este documento ya tiene un archivo cargado. Si subes uno nuevo, lo reemplazará automáticamente.")
-
-                            if up_files:
-                                hay_pdf = any((uf.type == "application/pdf") for uf in up_files)
-                                pdf_gigante = next((uf for uf in up_files if uf.type == "application/pdf" and len(uf.getvalue()) / (1024 * 1024) > 35), None)
-                                if len(up_files) > 1 and hay_pdf:
-                                    st.error("❌ Si vas a subir un PDF, súbelo solo. La carga múltiple es únicamente para unir 2 o más fotos (ej. ambas caras de un documento).")
-                                elif pdf_gigante is not None:
-                                    size_mb = len(pdf_gigante.getvalue()) / (1024 * 1024)
-                                    st.error(f"❌ El PDF pesa {size_mb:.1f} MB y supera el límite máximo permitido (hasta 25 MB comprimido). Por favor redúcelo antes de subirlo.")
-                                else:
-                                    if len(up_files) > 1:
-                                        st.info(f"🧩 Se unirán automáticamente **{len(up_files)} fotos** en un solo archivo para **{dict(docs_req_cand)[doc_k_sel]}**.")
-                                    lbl_btn_up = "🔄 Reemplazar Documento en el Expediente" if doc_k_sel in docs_up else "☁️ Subir Documento al Expediente"
-                                    if st.button(lbl_btn_up, key=f"btn_up_{cid}", type="primary", use_container_width=True):
-                                        try:
-                                            b64_str, mime_f, fname_f = preparar_archivos_para_drive(up_files)
-                                            res_up = enviar_post_apps_script({
-                                                "action": "upload_doc_candidato",
-                                                "actor": user["nombre"],
-                                                "id_cand": cid,
-                                                "id_req": req_sel_id,
-                                                "nombre_cand": c_row["NOMBRE_CANDIDATO"],
-                                                "cedula": str(c_row["CEDULA"]),
-                                                "doc_key": doc_k_sel,
-                                                "filename": f"{doc_k_sel}_{fname_f}",
-                                                "mimeType": mime_f,
-                                                "base64": b64_str
-                                            }, f"⏳ Subiendo {dict(docs_req_cand)[doc_k_sel]} a Drive...")
-                                            st.session_state.exp_open_cand = cid
-                                            st.session_state[nonce_key] += 1
-                                            st.session_state.docs_local_cache.setdefault(cid, {})[doc_k_sel] = {
-                                                "file_id": res_up.get("file_id", ""),
-                                                "name": f"{doc_k_sel}_{fname_f}",
-                                                "mimeType": mime_f
-                                            }
-                                            st.toast(f"✅ {dict(docs_req_cand)[doc_k_sel]} guardado en Drive.", icon="☁️")
-                                            st.rerun()
-                                        except Exception as e:
-                                            st.error(f"❌ No se pudo subir el documento: {e}")
-
-                            if docs_up:
-                                st.divider()
-                                st.markdown("**👁️ Documentos Cargados (Revisar / Verificar):**")
-                                for dk, dlabel in DOCS_REQUISITOS_GH:
-                                    if dk in docs_up:
-                                        dinfo = docs_up[dk]
-                                        gh_d1, gh_d2 = st.columns([2.2, 1])
-                                        gh_d1.markdown(f"✅ **{dlabel}**")
-                                        if gh_d2.button("👁️ Ver", key=f"ver_gh_{cid}_{dk}", use_container_width=True):
-                                            st.session_state.exp_open_cand = cid
-                                            try:
-                                                with st.spinner("⏳ Cargando documento desde Drive..."):
-                                                    fbytes, fmime, fname = descargar_archivo_privado_drive(dinfo["file_id"])
-                                                    st.session_state.doc_preview = {"cand": f"gh_{cid}", "label": dlabel, "bytes": fbytes, "mime": fmime, "name": fname}
-                                            except Exception as e:
-                                                st.error(f"❌ No se pudo abrir el documento: {e}")
-
-                                if st.session_state.doc_preview and st.session_state.doc_preview.get("cand") == f"gh_{cid}":
-                                    dp = st.session_state.doc_preview
-                                    st.divider()
-                                    p_c1, p_c2 = st.columns([3, 1])
-                                    p_c1.markdown(f"**🔎 Vista previa: {dp['label']}** (`{dp['name']}`)")
-                                    if p_c2.button("✖️ Cerrar", key=f"cls_gh_{cid}", use_container_width=True):
-                                        st.session_state.doc_preview = None
-                                        st.rerun()
-                                    mostrar_vista_previa_documento(dp)
-                                    st.download_button("⬇️ Descargar este archivo", data=dp["bytes"], file_name=dp["name"], mime=dp["mime"], key=f"dl_prev_gh_{cid}")
             else:
                 st.info("Aún no hay candidatos postulados para esta vacante. Registra el primero abajo:")
 
@@ -4049,100 +4190,19 @@ def render_panel_soportes_afiliacion(cid, id_req, nom_cand, cedula_cand, tel_can
                 st.caption("🪪 Cédula: aún no cargada en Drive por GH")
 
         st.divider()
-        st.markdown("**☁️ Subir Soportes de Afiliación y Carnet de ARL a Google Drive (PDF máx. 25 MB o fotos JPG/PNG):**")
-        up_c1, up_c2 = st.columns([1.25, 1.75])
-        doc_af_sel = up_c1.selectbox(
-            "Tipo de soporte a subir:",
-            options=[k for k, _ in DOCS_AFILIACIONES_ALEJO],
-            format_func=lambda k: dict(DOCS_AFILIACIONES_ALEJO)[k] + (" ✅" if k in docs_af else " ⏳"),
-            key=f"sel_doc_{key_prefix}_{cid}"
+        render_cargador_documentos_bloque(
+            cid=cid,
+            id_req=id_req,
+            nom_cand=nom_cand,
+            cedula_cand=cedula_cand,
+            docs_catalogo=DOCS_AFILIACIONES_ALEJO,
+            docs_up=docs_af,
+            key_prefix=key_prefix,
+            preview_cand_key=f"{key_prefix}_{cid}",
+            titulo_seccion="☁️ Carga en Bloque de Soportes de Afiliación y Carnet de ARL:",
+            opcionales_keys={"soporte_afiliacion_otros"},
+            mantener_exp_abierto=False
         )
-        nonce_af_key = f"uf_nonce_{key_prefix}_{cid}"
-        if nonce_af_key not in st.session_state:
-            st.session_state[nonce_af_key] = 0
-        up_af_files = up_c2.file_uploader(
-            "Seleccionar PDF o imagen(es)",
-            type=["jpg", "jpeg", "png", "pdf"],
-            accept_multiple_files=True,
-            key=f"uf_{key_prefix}_{cid}_{doc_af_sel}_{st.session_state[nonce_af_key]}",
-            label_visibility="collapsed"
-        )
-        if doc_af_sel in docs_af:
-            st.caption("ℹ️ Este soporte ya tiene un archivo cargado. Si subes uno nuevo, lo reemplazará automáticamente.")
-
-        if up_af_files:
-            hay_pdf_af = any((uf.type == "application/pdf") for uf in up_af_files)
-            pdf_gig_af = next((uf for uf in up_af_files if uf.type == "application/pdf" and len(uf.getvalue()) / (1024 * 1024) > 35), None)
-            if len(up_af_files) > 1 and hay_pdf_af:
-                st.error("❌ Si vas a subir un PDF, súbelo solo. La carga múltiple es únicamente para unir 2 o más fotos.")
-            elif pdf_gig_af is not None:
-                size_mb_af = len(pdf_gig_af.getvalue()) / (1024 * 1024)
-                st.error(f"❌ El PDF pesa {size_mb_af:.1f} MB y supera el límite máximo permitido (25 MB comprimido).")
-            else:
-                lbl_up_af = "🔄 Reemplazar Soporte en Drive" if doc_af_sel in docs_af else "☁️ Subir Soporte al Expediente"
-                if st.button(lbl_up_af, key=f"btn_up_{key_prefix}_{cid}", type="primary", use_container_width=True):
-                    try:
-                        b64_af, mime_af, fname_af = preparar_archivos_para_drive(up_af_files)
-                        res_up_af = enviar_post_apps_script({
-                            "action": "upload_doc_candidato",
-                            "actor": user["nombre"],
-                            "id_cand": cid,
-                            "id_req": str(id_req or ""),
-                            "nombre_cand": str(nom_cand or ""),
-                            "cedula": str(cedula_cand or ""),
-                            "doc_key": doc_af_sel,
-                            "filename": f"{doc_af_sel}_{fname_af}",
-                            "mimeType": mime_af,
-                            "base64": b64_af
-                        }, f"⏳ Subiendo {dict(DOCS_AFILIACIONES_ALEJO)[doc_af_sel]} a Drive...")
-                        st.session_state[nonce_af_key] += 1
-                        st.session_state.docs_local_cache.setdefault(cid, {})[doc_af_sel] = {
-                            "file_id": res_up_af.get("file_id", ""),
-                            "name": f"{doc_af_sel}_{fname_af}",
-                            "mimeType": mime_af
-                        }
-                        st.toast(f"✅ {dict(DOCS_AFILIACIONES_ALEJO)[doc_af_sel]} guardado en Drive.", icon="☁️")
-                        st.rerun()
-                    except Exception as e_up_af:
-                        st.error(f"❌ No se pudo subir el soporte: {e_up_af}")
-
-        if cargados_af:
-            st.divider()
-            st.markdown("**👁️ Soportes de Afiliación y Carnet ARL Cargados:**")
-            for dk_a, dl_a in cargados_af:
-                dinfo_a = docs_af[dk_a]
-                va1, va2 = st.columns([2.2, 1])
-                va1.markdown(f"✅ **{dl_a}**")
-                if va2.button("👁️ Ver", key=f"ver_{key_prefix}_{cid}_{dk_a}", use_container_width=True):
-                    try:
-                        with st.spinner("⏳ Cargando soporte desde Drive..."):
-                            fb_a, fm_a, fn_a = descargar_archivo_privado_drive(dinfo_a["file_id"])
-                            st.session_state.doc_preview = {
-                                "cand": f"{key_prefix}_{cid}",
-                                "label": f"{dl_a} — {nom_cand}",
-                                "bytes": fb_a,
-                                "mime": fm_a,
-                                "name": fn_a
-                            }
-                    except Exception as e_va:
-                        st.error(f"❌ No se pudo abrir el documento: {e_va}")
-
-        if st.session_state.doc_preview and st.session_state.doc_preview.get("cand") == f"{key_prefix}_{cid}":
-            dp = st.session_state.doc_preview
-            st.divider()
-            pa1, pa2 = st.columns([3, 1])
-            pa1.markdown(f"**🔎 Vista previa: {dp['label']}** (`{dp['name']}`)")
-            if pa2.button("✖️ Cerrar", key=f"cls_{key_prefix}_{cid}", use_container_width=True):
-                st.session_state.doc_preview = None
-                st.rerun()
-            mostrar_vista_previa_documento(dp)
-            st.download_button(
-                "⬇️ Descargar este archivo",
-                data=dp["bytes"],
-                file_name=dp["name"],
-                mime=dp["mime"],
-                key=f"dl_{key_prefix}_{cid}"
-            )
 
 
 def render_tab_afiliaciones():
