@@ -12,6 +12,7 @@ import base64
 import zipfile
 import hashlib
 import html
+from urllib.parse import quote
 import docx
 
 try:
@@ -482,6 +483,17 @@ DOCS_VEHICULO_KEYS = {"licencia", "tarjeta_propiedad", "soat", "tecnomecanica", 
 DOCS_SOLO_MOTO_KEYS = {"cuestionario_vial"}
 DOCS_OPCIONALES_KEYS = {"libreta_militar", "diploma", "certificados_lab", "foto_vehiculo"}
 
+DOCS_AFILIACIONES_ALEJO = [
+    ("soporte_afiliacion_eps", "1. Soporte de Afiliación EPS"),
+    ("soporte_afiliacion_arl", "2. Soporte de Afiliación ARL"),
+    ("carnet_arl", "3. Carnet de ARL"),
+    ("soporte_afiliacion_afp", "4. Soporte de Afiliación AFP (Pensión)"),
+    ("soporte_afiliacion_caja", "5. Soporte de Afiliación Caja de Compensación"),
+    ("soporte_afiliacion_otros", "6. Otros Soportes / Radicados de Afiliación")
+]
+
+EMAIL_AFILIACIONES_ZIMBRA = "recepcion@sergemsas.com"
+
 PLANTILLAS_CONTRATO_MAP = {
     "01_CONTRATO_OBRA_LABOR.docx": "Mensajero con Moto — Tiempo Completo (Temporada)",
     "01B_CONTRATO_VAN_MOTOCARGUERO.docx": "Conductor Van / Carry / Motocarguero (Temporada)",
@@ -539,6 +551,95 @@ COLS_EXP = [
 ]
 
 COLS_HIST = ["FECHA_HORA", "USUARIO", "MODULO", "ID_REGISTRO", "ACCION", "DETALLE"]
+
+def formatear_fecha_larga_mayus(fecha_val):
+    dt = pd.to_datetime(fecha_val, errors="coerce")
+    if pd.isna(dt):
+        dt = pd.Timestamp(date.today())
+    return f"{dt.day:02d} DE {MESES_ES[dt.month].upper()} DEL {dt.year}"
+
+def construir_mensaje_whatsapp_jefe(nombre_jefe, ciudad_vacante):
+    """Genera el mensaje profesional predeterminado de WhatsApp para todos los Jefes de Zona."""
+    nom = str(nombre_jefe or "").strip() or "el equipo de Operaciones Logísticas"
+    ciu = str(ciudad_vacante or "").strip()
+    ciu_txt = f"en la ciudad de {ciu}" if ciu else "en su ciudad"
+
+    primer_nombre = nom.split()[0].lower()
+    nombres_fem = {
+        "julieth", "alexxa", "alexa", "yesenia", "carolina", "maría", "maria",
+        "diana", "gina", "leydi", "adriana", "valentina", "laura", "ana",
+        "paula", "andrea", "camila", "daniela", "sandra", "natalia", "marcela"
+    }
+    nombres_masc = {
+        "john", "jahn", "juan", "javier", "alejandro", "josé", "jose",
+        "carlos", "andrés", "andres", "luis", "diego", "david", "jorge",
+        "pedro", "sebastián", "sebastian", "camilo", "miguel"
+    }
+    if primer_nombre in nombres_fem:
+        cierre_gen = "atenta"
+    elif primer_nombre in nombres_masc:
+        cierre_gen = "atento"
+    else:
+        cierre_gen = "pendiente"
+
+    return (
+        f"Buen día, ¿cómo está? Mucho gusto.\n\n"
+        f"Mi nombre es {nom}, soy Jefe de Operaciones Logísticas de la empresa SERGEM Mensajería S.A.S. "
+        f"Me comunico con usted porque me han indicado que está interesado(a) en una vacante que tenemos disponible {ciu_txt}.\n\n"
+        f"Quisiera saber si tiene disponibilidad para agendar una entrevista.\n\n"
+        f"Quedo {cierre_gen} a su respuesta. Muchas gracias."
+    )
+
+def enviar_correo_afiliacion_zimbra(
+    actor_nombre, id_cand, id_req, nom_cand, cedula, telefono,
+    placa, ciudad, fecha_ingreso, exp_dict=None, docs_dict=None,
+    destinatario=EMAIL_AFILIACIONES_ZIMBRA
+):
+    """Solicita a Apps Script el envío del correo de solicitud de afiliación y dotación a Zimbra."""
+    exp_d = exp_dict or {}
+    docs_d = docs_dict or {}
+    dir_partes = [
+        str(exp_d.get("DIRECCION", "") or "").strip(),
+        str(exp_d.get("BARRIO", "") or "").strip()
+    ]
+    direccion_completa = " - ".join([p for p in dir_partes if p]) or "Pendiente por registrar"
+    emerg_partes = [
+        str(exp_d.get("CONTACTO_EMERG_1", "") or "").strip(),
+        str(exp_d.get("CONTACTO_EMERG_2", "") or "").strip()
+    ]
+    contacto_emergencia = " / ".join([p for p in emerg_partes if p]) or "Pendiente por registrar"
+    ced_file_id = ""
+    if isinstance(docs_d.get("cedula"), dict):
+        ced_file_id = str(docs_d["cedula"].get("file_id", "") or "").strip()
+
+    payload = {
+        "action": "send_email_afiliacion",
+        "actor": actor_nombre,
+        "to": destinatario,
+        "id_cand": str(id_cand or ""),
+        "id_req": str(id_req or ""),
+        "nombre": str(nom_cand or "").strip().upper(),
+        "cedula": str(cedula or "").strip(),
+        "fecha_ingreso_larga": formatear_fecha_larga_mayus(fecha_ingreso),
+        "ciudad": str(ciudad or "").strip().upper(),
+        "celular": str(telefono or "").strip() or "Pendiente",
+        "direccion": direccion_completa,
+        "correo": str(exp_d.get("CORREO", "") or "").strip() or "Pendiente",
+        "placa": str(placa or "").strip().upper() or "N/A",
+        "talla_camisa": str(exp_d.get("TALLA_CAMISA", "") or "").strip().upper() or "Pendiente",
+        "talla_pantalon": str(exp_d.get("TALLA_PANTALON", "") or "").strip() or "Pendiente",
+        "talla_botas": str(exp_d.get("TALLA_BOTAS", "") or "").strip() or "Pendiente",
+        "contacto_emergencia": contacto_emergencia,
+        "cedula_file_id": ced_file_id
+    }
+    try:
+        enviar_post_apps_script(
+            payload,
+            f"📧 Enviando correo de afiliación a {destinatario}..."
+        )
+        return True, ""
+    except Exception as e_mail:
+        return False, str(e_mail)
 
 # ==============================================================================
 # CONEXIÓN A GOOGLE APPS SCRIPT, SEGURIDAD DE SESIÓN Y UTILIDADES
@@ -797,10 +898,10 @@ def reemplazar_marcadores_docx(ruta_plantilla, reemplazos):
     doc.save(buf)
     return buf.getvalue()
 
-def generar_kit_contratacion_zip(reemplazos, solo_dotacion=False, contrato_filename="01_CONTRATO_OBRA_LABOR.docx", docs_gh_descargados=None):
+def generar_kit_contratacion_zip(reemplazos, solo_dotacion=False, contrato_filename="01_CONTRATO_OBRA_LABOR.docx", docs_gh_descargados=None, docs_afil_descargados=None):
     buf_zip = io.BytesIO()
     carpeta_pl = "plantillas"
-    prefijo_kit = "01_Kit_Contratacion/" if docs_gh_descargados else ""
+    prefijo_kit = "01_Kit_Contratacion/" if (docs_gh_descargados or docs_afil_descargados) else ""
     with zipfile.ZipFile(buf_zip, "w", zipfile.ZIP_DEFLATED) as zf:
         if solo_dotacion:
             pl_dot = os.path.join(carpeta_pl, "05_CARTA_ENTREGA_DOTACION.docx")
@@ -830,6 +931,11 @@ def generar_kit_contratacion_zip(reemplazos, solo_dotacion=False, contrato_filen
         if docs_gh_descargados:
             for fname_gh, fbytes_gh in docs_gh_descargados:
                 zf.writestr(f"02_Documentos_Gestion_Humana/{fname_gh}", fbytes_gh)
+
+        # 4. Agregar soportes de Afiliación y Carnet ARL cargados por Afiliaciones
+        if docs_afil_descargados:
+            for fname_af, fbytes_af in docs_afil_descargados:
+                zf.writestr(f"03_Soportes_Afiliacion_ARL/{fname_af}", fbytes_af)
 
     return buf_zip.getvalue()
 
@@ -1574,11 +1680,14 @@ def filtrar_notificaciones_perfil(df_hist, user_obj, df_req_all):
         )
         return df_limpio[mask]
 
-    # Afiliaciones (Alejandro): cierres de ciclo (Contratado) y retiros post-firma
+    # Afiliaciones (Alejandro): envíos a contratación desde GH, cierres de ciclo (Contratado) y desistimientos/cancelaciones
     if "afiliaci" in rol_u:
-        mask = df_limpio["DETALLE"].astype(str).str.contains(
-            r"Contratado \(Ingresó\)|Desistido Post-Firma",
-            case=False, na=False
+        mask = (
+            df_limpio["ACCION"].astype(str).str.contains("Alerta documental", case=False, na=False) |
+            df_limpio["DETALLE"].astype(str).str.contains(
+                r"Juan Camilo|Pasó a Contratación|Aprobado - Pasa a Contratación|Contratado \(Ingresó\)|Desistido|Vacante Cancelada",
+                case=False, na=False
+            )
         )
         return df_limpio[mask]
 
@@ -2413,7 +2522,14 @@ def render_tab_tablero():
 
                         tel_raw = str(rc_jz.get("TELEFONO", "") or "").strip()
                         tel_digits = re.sub(r"\D", "", tel_raw)
-                        wa_url = f"https://wa.me/57{tel_digits}" if len(tel_digits) == 10 else (f"https://wa.me/{tel_digits}" if len(tel_digits) >= 11 else "")
+                        nombre_remitente_wa = user["nombre"] if es_jefe_zona else (str(rc_jz.get("SOLICITANTE", "") or "").strip() or user["nombre"])
+                        msg_wa = construir_mensaje_whatsapp_jefe(nombre_remitente_wa, str(rc_jz.get("CIUDAD", "") or "").strip())
+                        msg_wa_enc = quote(msg_wa, safe="")
+                        wa_url = (
+                            f"https://wa.me/57{tel_digits}?text={msg_wa_enc}"
+                            if len(tel_digits) == 10 else
+                            (f"https://wa.me/{tel_digits}?text={msg_wa_enc}" if len(tel_digits) >= 11 else "")
+                        )
 
                         with st.container(border=True):
                             jc1, jc2 = st.columns([2.1, 0.9])
@@ -2446,6 +2562,20 @@ def render_tab_tablero():
                                             st.error(f"No se pudo abrir la foto: {e_fv}")
                                 else:
                                     st.caption("📷 Foto del vehículo: pendiente por subir en GH")
+                                if "carnet_arl" in docs_jz:
+                                    if st.button("🪪 Ver Carnet ARL", key=f"ver_arl_jz_{cid_jz}", use_container_width=True):
+                                        try:
+                                            with st.spinner("⏳ Cargando Carnet de ARL desde Drive..."):
+                                                fbytes, fmime, fname = descargar_archivo_privado_drive(docs_jz["carnet_arl"]["file_id"])
+                                                st.session_state.doc_preview = {
+                                                    "cand": f"jz_{cid_jz}",
+                                                    "label": f"Carnet de ARL — {rc_jz['NOMBRE_CANDIDATO']}",
+                                                    "bytes": fbytes,
+                                                    "mime": fmime,
+                                                    "name": fname
+                                                }
+                                        except Exception as e_arl_jz:
+                                            st.error(f"No se pudo abrir el Carnet de ARL: {e_arl_jz}")
 
                             if st.session_state.doc_preview and st.session_state.doc_preview.get("cand") == f"jz_{cid_jz}":
                                 dp = st.session_state.doc_preview
@@ -3106,6 +3236,35 @@ def render_tab_gestion_humana():
                                         "nota_extra": f"[{user['nombre']}] {nota_c_avance.strip()}" if nota_c_avance.strip() else "",
                                         "pasar_req_a_contratacion": pasar_a_cont
                                     }, f"⏳ Actualizando etapa de {c_row['NOMBRE_CANDIDATO']}...")
+
+                                    contrato_req_gh = str(datos_actuales.get("CONTRATO", "") or "").strip().lower()
+                                    es_prest_req_gh = ("prestación" in contrato_req_gh or "prestacion" in contrato_req_gh or "servicios" in contrato_req_gh)
+                                    if pasar_a_cont and est_actual_c != "Aprobado - Pasa a Contratación (Juan Camilo)" and not es_prest_req_gh:
+                                        exp_mail = df_exp[df_exp["ID_CAND"] == cid].iloc[0].to_dict() if (not df_exp.empty and cid in df_exp["ID_CAND"].values) else {}
+                                        try:
+                                            docs_mail = json.loads(exp_mail.get("DOCS_JSON", "{}") or "{}")
+                                        except Exception:
+                                            docs_mail = {}
+                                        if cid in st.session_state.docs_local_cache:
+                                            docs_mail.update(st.session_state.docs_local_cache[cid])
+                                        ok_m, err_m = enviar_correo_afiliacion_zimbra(
+                                            actor_nombre=user["nombre"],
+                                            id_cand=cid,
+                                            id_req=req_sel_id,
+                                            nom_cand=c_row["NOMBRE_CANDIDATO"],
+                                            cedula=c_row["CEDULA"],
+                                            telefono=c_row["TELEFONO"],
+                                            placa=c_row["PLACA_VEHICULO"],
+                                            ciudad=datos_actuales["CIUDAD"],
+                                            fecha_ingreso=str(datos_actuales["FECHA_OBJETIVO"]),
+                                            exp_dict=exp_mail,
+                                            docs_dict=docs_mail
+                                        )
+                                        if ok_m:
+                                            st.toast(f"📧 Correo de solicitud enviado a {EMAIL_AFILIACIONES_ZIMBRA} (Zimbra).", icon="✉️")
+                                        else:
+                                            st.warning(f"⚠️ Candidato pasó a Contratación y Afiliaciones, pero el correo a Zimbra no pudo enviarse: {err_m}")
+
                                     limpiar_cache()
                                     st.success(f"✅ Etapa de {c_row['NOMBRE_CANDIDATO']} actualizada.")
                                     time.sleep(0.8)
@@ -3175,6 +3334,32 @@ def render_tab_gestion_humana():
                                     limpiar_cache()
                                     st.toast("✅ Ficha de ingreso guardada.", icon="💾")
                                     st.rerun()
+
+                            contrato_req_gh_btn = str(datos_actuales.get("CONTRATO", "") or "").strip().lower()
+                            es_prest_gh_btn = ("prestación" in contrato_req_gh_btn or "prestacion" in contrato_req_gh_btn or "servicios" in contrato_req_gh_btn)
+                            if est_actual_c in ["Aprobado - Pasa a Contratación (Juan Camilo)", "Contratado (Ingresó)"] and not es_prest_gh_btn:
+                                if st.button(
+                                    f"📧 Enviar / Reenviar Correo de Afiliación a Alejandro ({EMAIL_AFILIACIONES_ZIMBRA})",
+                                    key=f"btn_resend_zimbra_gh_{cid}",
+                                    use_container_width=True
+                                ):
+                                    ok_r, err_r = enviar_correo_afiliacion_zimbra(
+                                        actor_nombre=user["nombre"],
+                                        id_cand=cid,
+                                        id_req=req_sel_id,
+                                        nom_cand=c_row["NOMBRE_CANDIDATO"],
+                                        cedula=c_row["CEDULA"],
+                                        telefono=c_row["TELEFONO"],
+                                        placa=c_row["PLACA_VEHICULO"],
+                                        ciudad=datos_actuales["CIUDAD"],
+                                        fecha_ingreso=str(c_row.get("FECHA_INGRESO") or datos_actuales["FECHA_OBJETIVO"]),
+                                        exp_dict=exp_row,
+                                        docs_dict=docs_up
+                                    )
+                                    if ok_r:
+                                        st.success(f"✅ Correo de afiliación y dotación enviado a {EMAIL_AFILIACIONES_ZIMBRA}.")
+                                    else:
+                                        st.error(f"❌ No se pudo enviar el correo a Zimbra: {err_r}")
 
                             st.markdown("**📎 Subir Documentos a Google Drive (puedes elegir 1 archivo o varias fotos de un mismo documento y el sistema las une/comprime automáticamente · PDFs máx. 25 MB):**")
                             d_c1, d_c2 = st.columns([1.2, 1.8])
@@ -3313,6 +3498,26 @@ def render_tab_gestion_humana():
                                     "observaciones": str(datos_actuales["OBSERVACIONES"]),
                                     "ultima_actualizacion": datetime.now().strftime("%Y-%m-%d %H:%M")
                                 }, "⏳ Sincronizando estado de la vacante...")
+                                contrato_req_new = str(datos_actuales.get("CONTRATO", "") or "").strip().lower()
+                                es_prest_req_new = ("prestación" in contrato_req_new or "prestacion" in contrato_req_new or "servicios" in contrato_req_new)
+                                if pasar_cont and not es_prest_req_new:
+                                    ok_mn, err_mn = enviar_correo_afiliacion_zimbra(
+                                        actor_nombre=user["nombre"],
+                                        id_cand=id_c,
+                                        id_req=req_sel_id,
+                                        nom_cand=nom_cand,
+                                        cedula=ced_cand,
+                                        telefono=tel_cand,
+                                        placa=placa_cand,
+                                        ciudad=datos_actuales["CIUDAD"],
+                                        fecha_ingreso=fec_ing.strftime("%Y-%m-%d"),
+                                        exp_dict={},
+                                        docs_dict={}
+                                    )
+                                    if ok_mn:
+                                        st.toast(f"📧 Correo de solicitud enviado a {EMAIL_AFILIACIONES_ZIMBRA} (Zimbra).", icon="✉️")
+                                    else:
+                                        st.warning(f"⚠️ Candidato creado y enviado a Contratación/Afiliaciones, pero el correo a Zimbra no pudo enviarse: {err_mn}")
                                 limpiar_cache()
                                 st.success(f"✅ Candidato {nom_cand} registrado.")
                                 time.sleep(1)
@@ -3446,19 +3651,53 @@ def render_tab_contratacion():
                 **Emergencia 1:** {exp_c.get('CONTACTO_EMERG_1') or 'N/R'}  
                 **Emergencia 2:** {exp_c.get('CONTACTO_EMERG_2') or 'N/R'}
                 """)
+                if not es_prestacion:
+                    if st.button(
+                        f"📧 Enviar / Reenviar Correo de Afiliación a Alejandro ({EMAIL_AFILIACIONES_ZIMBRA})",
+                        key=f"btn_resend_zimbra_jc_{cand_firmar}",
+                        use_container_width=True
+                    ):
+                        ok_jc_m, err_jc_m = enviar_correo_afiliacion_zimbra(
+                            actor_nombre=user["nombre"],
+                            id_cand=cand_firmar,
+                            id_req=fila_cand_sel["ID_REQ"],
+                            nom_cand=fila_cand_sel["NOMBRE_CANDIDATO"],
+                            cedula=fila_cand_sel["CEDULA"],
+                            telefono=fila_cand_sel["TELEFONO"],
+                            placa=fila_cand_sel["PLACA_VEHICULO"],
+                            ciudad=fila_cand_sel["CIUDAD"],
+                            fecha_ingreso=fila_cand_sel["FECHA_INGRESO"],
+                            exp_dict=exp_c,
+                            docs_dict=docs_c
+                        )
+                        if ok_jc_m:
+                            st.success(f"✅ Correo de solicitud enviado a {EMAIL_AFILIACIONES_ZIMBRA}.")
+                        else:
+                            st.error(f"❌ No se pudo enviar el correo a Zimbra: {err_jc_m}")
             with c_docs:
-                if not docs_c:
+                docs_gh_presentes = [d for d in DOCS_REQUISITOS_GH if d[0] in docs_c]
+                docs_af_presentes = [d for d in DOCS_AFILIACIONES_ALEJO if d[0] in docs_c]
+                if not docs_gh_presentes and not docs_af_presentes:
                     st.info("Gestión Humana aún no ha subido documentos a Drive para este candidato.")
                 else:
-                    for dk, dlabel in DOCS_REQUISITOS_GH:
-                        if dk in docs_c:
-                            dinfo = docs_c[dk]
-                            r_d1, r_d2 = st.columns([2.2, 1])
-                            r_d1.markdown(f"✅ **{dlabel}**")
-                            if r_d2.button("👁️ Ver", key=f"ver_{cand_firmar}_{dk}", use_container_width=True):
-                                with st.spinner("⏳ Cargando documento privado desde Drive..."):
-                                    fbytes, fmime, fname = descargar_archivo_privado_drive(dinfo["file_id"])
-                                    st.session_state.doc_preview = {"cand": cand_firmar, "label": dlabel, "bytes": fbytes, "mime": fmime, "name": fname}
+                    for dk, dlabel in docs_gh_presentes:
+                        dinfo = docs_c[dk]
+                        r_d1, r_d2 = st.columns([2.2, 1])
+                        r_d1.markdown(f"✅ **{dlabel}**")
+                        if r_d2.button("👁️ Ver", key=f"ver_{cand_firmar}_{dk}", use_container_width=True):
+                            with st.spinner("⏳ Cargando documento privado desde Drive..."):
+                                fbytes, fmime, fname = descargar_archivo_privado_drive(dinfo["file_id"])
+                                st.session_state.doc_preview = {"cand": cand_firmar, "label": dlabel, "bytes": fbytes, "mime": fmime, "name": fname}
+                    if docs_af_presentes:
+                        st.markdown("**🏥 Soportes de Afiliación y Carnet ARL (Afiliaciones):**")
+                        for dk_af, dlabel_af in docs_af_presentes:
+                            dinfo_af = docs_c[dk_af]
+                            r_a1, r_a2 = st.columns([2.2, 1])
+                            r_a1.markdown(f"🏥 **{dlabel_af}**")
+                            if r_a2.button("👁️ Ver", key=f"ver_af_{cand_firmar}_{dk_af}", use_container_width=True):
+                                with st.spinner("⏳ Cargando soporte de afiliación desde Drive..."):
+                                    fbytes, fmime, fname = descargar_archivo_privado_drive(dinfo_af["file_id"])
+                                    st.session_state.doc_preview = {"cand": cand_firmar, "label": dlabel_af, "bytes": fbytes, "mime": fmime, "name": fname}
 
             if st.session_state.doc_preview and st.session_state.doc_preview.get("cand") == cand_firmar:
                 dp = st.session_state.doc_preview
@@ -3612,6 +3851,7 @@ def render_tab_contratacion():
             if incluir_gh and docs_c:
                 if st.button("⚙️ Preparar Carpeta Completa (Kit + Documentos GH)", type="primary", use_container_width=True, key=f"prep_zip_{cand_firmar}"):
                     docs_descargados = []
+                    docs_afil_desc = []
                     errores_dl = []
                     with st.spinner(f"⏳ Empacando Kit y descargando {len(docs_c)} documento(s) desde Drive..."):
                         for dk, dlabel in DOCS_REQUISITOS_GH:
@@ -3622,11 +3862,20 @@ def render_tab_contratacion():
                                     docs_descargados.append((fn_orig, fb))
                                 except Exception as e_dl:
                                     errores_dl.append(f"{dlabel}: {e_dl}")
+                        for dk_a, dlabel_a in DOCS_AFILIACIONES_ALEJO:
+                            if dk_a in docs_c:
+                                dinfo_a = docs_c[dk_a]
+                                try:
+                                    fb_a, _, fn_orig_a = descargar_archivo_privado_drive(dinfo_a["file_id"])
+                                    docs_afil_desc.append((fn_orig_a, fb_a))
+                                except Exception as e_dla:
+                                    errores_dl.append(f"{dlabel_a}: {e_dla}")
                         zip_bytes_full = generar_kit_contratacion_zip(
                             reemp,
                             solo_dotacion=es_prestacion,
                             contrato_filename=contrato_pl_sel,
-                            docs_gh_descargados=docs_descargados
+                            docs_gh_descargados=docs_descargados,
+                            docs_afil_descargados=docs_afil_desc
                         )
                         st.session_state.kit_zip_ready = {
                             "cand": cand_firmar,
@@ -3749,24 +3998,181 @@ def render_tab_contratacion():
                 hide_index=True
             )
 
+def render_panel_soportes_afiliacion(cid, id_req, nom_cand, cedula_cand, tel_cand="", placa_cand="", key_prefix="af_pend"):
+    """Muestra Ficha/Dotación, Cédula (GH) y gestor de carga/vista previa de Soportes de Afiliación y Carnet de ARL."""
+    if not str(cid or "").strip():
+        st.info("Este registro histórico no está vinculado a un expediente de candidato (ID_CAND vacío).")
+        return
+
+    exp_af = df_exp[df_exp["ID_CAND"] == cid].iloc[0].to_dict() if (not df_exp.empty and cid in df_exp["ID_CAND"].values) else {}
+    try:
+        docs_af = json.loads(exp_af.get("DOCS_JSON", "{}") or "{}")
+    except Exception:
+        docs_af = {}
+    if cid in st.session_state.docs_local_cache:
+        docs_af.update(st.session_state.docs_local_cache[cid])
+
+    cargados_af = [d for d in DOCS_AFILIACIONES_ALEJO if d[0] in docs_af]
+    tiene_carnet = ("carnet_arl" in docs_af)
+    badge_arl = "✅ Carnet ARL cargado" if tiene_carnet else "⏳ Pendiente Carnet ARL"
+
+    with st.expander(
+        f"📎 Soportes de Afiliación, Carnet de ARL y Ficha del Colaborador ({len(cargados_af)} soporte(s) · {badge_arl})",
+        expanded=(key_prefix == "af_pend")
+    ):
+        # 1. Resumen de Ficha de Ingreso / Dotación + acceso rápido a la Cédula cargada por GH
+        dir_af = " - ".join([p for p in [str(exp_af.get("DIRECCION", "") or "").strip(), str(exp_af.get("BARRIO", "") or "").strip()] if p]) or "N/R"
+        emerg_af = " / ".join([p for p in [str(exp_af.get("CONTACTO_EMERG_1", "") or "").strip(), str(exp_af.get("CONTACTO_EMERG_2", "") or "").strip()] if p]) or "N/R"
+        f_col1, f_col2 = st.columns([2.2, 1.0])
+        f_col1.markdown(
+            f"**📞 Celular:** `{tel_cand or 'N/R'}` &nbsp;|&nbsp; **✉️ Correo:** `{exp_af.get('CORREO') or 'N/R'}` &nbsp;|&nbsp; **🏍️ Placa:** `{placa_cand or 'N/A'}`\n\n"
+            f"**📍 Dirección:** {dir_af}\n\n"
+            f"**👕 Dotación:** Camisa `{exp_af.get('TALLA_CAMISA') or '-'}` · Pantalón `{exp_af.get('TALLA_PANTALON') or '-'}` · Botas `{exp_af.get('TALLA_BOTAS') or '-'}`\n\n"
+            f"**🆘 Contacto Emergencia:** {emerg_af}"
+        )
+        with f_col2:
+            if "cedula" in docs_af:
+                if st.button("🪪 Ver / Descargar Cédula (GH)", key=f"ver_ced_{key_prefix}_{cid}", use_container_width=True):
+                    try:
+                        with st.spinner("⏳ Cargando cédula desde Drive..."):
+                            fb_c, fm_c, fn_c = descargar_archivo_privado_drive(docs_af["cedula"]["file_id"])
+                            st.session_state.doc_preview = {
+                                "cand": f"{key_prefix}_{cid}",
+                                "label": f"Cédula — {nom_cand}",
+                                "bytes": fb_c,
+                                "mime": fm_c,
+                                "name": fn_c
+                            }
+                    except Exception as e_ced:
+                        st.error(f"No se pudo abrir la cédula: {e_ced}")
+            else:
+                st.caption("🪪 Cédula: aún no cargada en Drive por GH")
+
+        st.divider()
+        st.markdown("**☁️ Subir Soportes de Afiliación y Carnet de ARL a Google Drive (PDF máx. 25 MB o fotos JPG/PNG):**")
+        up_c1, up_c2 = st.columns([1.25, 1.75])
+        doc_af_sel = up_c1.selectbox(
+            "Tipo de soporte a subir:",
+            options=[k for k, _ in DOCS_AFILIACIONES_ALEJO],
+            format_func=lambda k: dict(DOCS_AFILIACIONES_ALEJO)[k] + (" ✅" if k in docs_af else " ⏳"),
+            key=f"sel_doc_{key_prefix}_{cid}"
+        )
+        nonce_af_key = f"uf_nonce_{key_prefix}_{cid}"
+        if nonce_af_key not in st.session_state:
+            st.session_state[nonce_af_key] = 0
+        up_af_files = up_c2.file_uploader(
+            "Seleccionar PDF o imagen(es)",
+            type=["jpg", "jpeg", "png", "pdf"],
+            accept_multiple_files=True,
+            key=f"uf_{key_prefix}_{cid}_{doc_af_sel}_{st.session_state[nonce_af_key]}",
+            label_visibility="collapsed"
+        )
+        if doc_af_sel in docs_af:
+            st.caption("ℹ️ Este soporte ya tiene un archivo cargado. Si subes uno nuevo, lo reemplazará automáticamente.")
+
+        if up_af_files:
+            hay_pdf_af = any((uf.type == "application/pdf") for uf in up_af_files)
+            pdf_gig_af = next((uf for uf in up_af_files if uf.type == "application/pdf" and len(uf.getvalue()) / (1024 * 1024) > 35), None)
+            if len(up_af_files) > 1 and hay_pdf_af:
+                st.error("❌ Si vas a subir un PDF, súbelo solo. La carga múltiple es únicamente para unir 2 o más fotos.")
+            elif pdf_gig_af is not None:
+                size_mb_af = len(pdf_gig_af.getvalue()) / (1024 * 1024)
+                st.error(f"❌ El PDF pesa {size_mb_af:.1f} MB y supera el límite máximo permitido (25 MB comprimido).")
+            else:
+                lbl_up_af = "🔄 Reemplazar Soporte en Drive" if doc_af_sel in docs_af else "☁️ Subir Soporte al Expediente"
+                if st.button(lbl_up_af, key=f"btn_up_{key_prefix}_{cid}", type="primary", use_container_width=True):
+                    try:
+                        b64_af, mime_af, fname_af = preparar_archivos_para_drive(up_af_files)
+                        res_up_af = enviar_post_apps_script({
+                            "action": "upload_doc_candidato",
+                            "actor": user["nombre"],
+                            "id_cand": cid,
+                            "id_req": str(id_req or ""),
+                            "nombre_cand": str(nom_cand or ""),
+                            "cedula": str(cedula_cand or ""),
+                            "doc_key": doc_af_sel,
+                            "filename": f"{doc_af_sel}_{fname_af}",
+                            "mimeType": mime_af,
+                            "base64": b64_af
+                        }, f"⏳ Subiendo {dict(DOCS_AFILIACIONES_ALEJO)[doc_af_sel]} a Drive...")
+                        st.session_state[nonce_af_key] += 1
+                        st.session_state.docs_local_cache.setdefault(cid, {})[doc_af_sel] = {
+                            "file_id": res_up_af.get("file_id", ""),
+                            "name": f"{doc_af_sel}_{fname_af}",
+                            "mimeType": mime_af
+                        }
+                        st.toast(f"✅ {dict(DOCS_AFILIACIONES_ALEJO)[doc_af_sel]} guardado en Drive.", icon="☁️")
+                        st.rerun()
+                    except Exception as e_up_af:
+                        st.error(f"❌ No se pudo subir el soporte: {e_up_af}")
+
+        if cargados_af:
+            st.divider()
+            st.markdown("**👁️ Soportes de Afiliación y Carnet ARL Cargados:**")
+            for dk_a, dl_a in cargados_af:
+                dinfo_a = docs_af[dk_a]
+                va1, va2 = st.columns([2.2, 1])
+                va1.markdown(f"✅ **{dl_a}**")
+                if va2.button("👁️ Ver", key=f"ver_{key_prefix}_{cid}_{dk_a}", use_container_width=True):
+                    try:
+                        with st.spinner("⏳ Cargando soporte desde Drive..."):
+                            fb_a, fm_a, fn_a = descargar_archivo_privado_drive(dinfo_a["file_id"])
+                            st.session_state.doc_preview = {
+                                "cand": f"{key_prefix}_{cid}",
+                                "label": f"{dl_a} — {nom_cand}",
+                                "bytes": fb_a,
+                                "mime": fm_a,
+                                "name": fn_a
+                            }
+                    except Exception as e_va:
+                        st.error(f"❌ No se pudo abrir el documento: {e_va}")
+
+        if st.session_state.doc_preview and st.session_state.doc_preview.get("cand") == f"{key_prefix}_{cid}":
+            dp = st.session_state.doc_preview
+            st.divider()
+            pa1, pa2 = st.columns([3, 1])
+            pa1.markdown(f"**🔎 Vista previa: {dp['label']}** (`{dp['name']}`)")
+            if pa2.button("✖️ Cerrar", key=f"cls_{key_prefix}_{cid}", use_container_width=True):
+                st.session_state.doc_preview = None
+                st.rerun()
+            mostrar_vista_previa_documento(dp)
+            st.download_button(
+                "⬇️ Descargar este archivo",
+                data=dp["bytes"],
+                file_name=dp["name"],
+                mime=dp["mime"],
+                key=f"dl_{key_prefix}_{cid}"
+            )
+
+
 def render_tab_afiliaciones():
     c_tit, c_btn_adres = st.columns([3.2, 1.3])
     with c_tit:
         st.subheader("🏥 Gestión de Afiliaciones y Seguridad Social (Alejandro Ordóñez)")
-        st.caption("Control de EPS, ARL, AFP, Caja de Compensación, digitación en Helisa/Siigo y Traslados.")
+        st.caption("Control de EPS, ARL, AFP, Caja de Compensación, soportes/Carnet ARL, digitación en Helisa/Siigo y Traslados.")
     with c_btn_adres:
         st.link_button("🔎 Abrir Portal ADRES (Consultar EPS)", "https://www.adres.gov.co/consulte-su-eps", use_container_width=True)
 
     sub_af, sub_tr = st.tabs(["📋 Afiliaciones de Ingresos", "🔄 Traslados EPS / AFP"])
 
     with sub_af:
-        # Alerta independiente de retiros por desistimiento post-firma (solo Obra o Labor)
+        # Alerta independiente de retiros por desistimiento (post-firma o si ya se inició afiliación antes de desistir)
         if not df_cand.empty:
+            ids_con_afil = set(df_afil["ID_CAND"].dropna().astype(str).str.strip().tolist()) if not df_afil.empty else set()
             cand_post = df_cand[
                 (df_cand["ESTADO_CANDIDATO"] == "Desistido Post-Firma (Reportado por Jefe de Zona)") |
                 (
                     (df_cand["ESTADO_CANDIDATO"] == "Desistido - Documentos Anulados (Camilo)") &
                     (df_cand["NOTAS_SEGUIMIENTO"].astype(str).str.contains("post-firma", case=False, na=False))
+                ) |
+                (
+                    df_cand["ESTADO_CANDIDATO"].isin([
+                        "Desistido (Reportado por Jefe de Zona)",
+                        "Vacante Cancelada - Pendiente Anular Carpeta",
+                        "Desistido - Documentos Anulados (Camilo)",
+                        "Desiste / No contesta"
+                    ]) &
+                    df_cand["ID_CAND"].astype(str).str.strip().isin(ids_con_afil)
                 )
             ].copy()
             if not cand_post.empty:
@@ -3842,17 +4248,53 @@ def render_tab_afiliaciones():
 
         contratados_df = pd.DataFrame()
         if not df_cand.empty:
-            contratados_df = df_cand[df_cand["ESTADO_CANDIDATO"] == "Contratado (Ingresó)"].copy()
+            contratados_df = df_cand[
+                df_cand["ESTADO_CANDIDATO"].isin([
+                    "Aprobado - Pasa a Contratación (Juan Camilo)",
+                    "Contratado (Ingresó)"
+                ])
+            ].copy()
 
         if not contratados_df.empty:
             contratados_df = contratados_df.merge(
-                df_req_global[["ID_REQ", "CIUDAD", "CLIENTE", "CARGO", "CONTRATO"]],
+                df_req_global[["ID_REQ", "CIUDAD", "CLIENTE", "CARGO", "CONTRATO", "ESTADO"]],
                 on="ID_REQ",
                 how="left"
             )
             # Excluir contratos por Prestación de Servicios (no requieren afiliación por SERGEM)
             mask_prest_af = contratados_df["CONTRATO"].astype(str).str.lower().str.contains("prestaci|servicios", na=False)
             contratados_df = contratados_df[~mask_prest_af].copy()
+            # Excluir candidatos en firma cuya vacante ya fue cancelada o cerrada manualmente
+            mask_canc_firma = (
+                (contratados_df["ESTADO_CANDIDATO"] == "Aprobado - Pasa a Contratación (Juan Camilo)") &
+                (contratados_df["ESTADO"].isin(["Cancelada", "Cerrada"]))
+            )
+            contratados_df = contratados_df[~mask_canc_firma].copy()
+
+            contratados_df["ETAPA_CONTRATO"] = contratados_df["ESTADO_CANDIDATO"].apply(
+                lambda e: "✅ Contrato Firmado" if e == "Contratado (Ingresó)" else "✍️ En Contratación (GH)"
+            )
+
+            # Resumen rápido de soportes cargados en Drive (Afiliaciones + Carnet ARL)
+            mapa_docs_af = {}
+            if not df_exp.empty and "ID_CAND" in df_exp.columns:
+                for _, rx in df_exp.iterrows():
+                    icx = str(rx.get("ID_CAND", "")).strip()
+                    try:
+                        dj = json.loads(rx.get("DOCS_JSON", "{}") or "{}")
+                    except Exception:
+                        dj = {}
+                    if icx in st.session_state.docs_local_cache:
+                        dj.update(st.session_state.docs_local_cache[icx])
+                    n_sop = sum(1 for k, _ in DOCS_AFILIACIONES_ALEJO if k in dj)
+                    tiene_c_arl = ("carnet_arl" in dj)
+                    if n_sop == 0:
+                        mapa_docs_af[icx] = "⏳ Sin soportes"
+                    elif tiene_c_arl:
+                        mapa_docs_af[icx] = f"✅ {n_sop} doc(s) · 🪪 ARL"
+                    else:
+                        mapa_docs_af[icx] = f"📎 {n_sop} doc(s) (falta ARL)"
+            contratados_df["SOPORTES_DRIVE"] = contratados_df["ID_CAND"].map(mapa_docs_af).fillna("⏳ Sin soportes")
 
         if not contratados_df.empty:
             if not df_afil.empty:
@@ -3879,17 +4321,21 @@ def render_tab_afiliaciones():
             ca2.metric("✅ Afiliados y Digitados (OK)", len(completados_af))
             ca3.metric("📚 Total Registros en Hoja Afiliaciones", len(df_afil))
 
-            st.markdown("#### ⏳ Bandeja de Pendientes (Recibidos de Contratación)")
+            st.markdown("#### ⏳ Bandeja de Pendientes (Recibidos de Gestión Humana y Contratación)")
             if pendientes_af.empty:
-                st.success("🎉 ¡Al día! Todos los trabajadores contratados están afiliados y digitados en nómina.")
+                st.success("🎉 ¡Al día! Todos los trabajadores en contratación o contratados están afiliados y digitados en nómina.")
             else:
                 st.dataframe(
                     pendientes_af[[
-                        "ID_CAND", "CEDULA", "NOMBRE_CANDIDATO", "CIUDAD", "FECHA_INGRESO",
-                        "EPS", "ARL", "AFP", "CAJA", "ESTADO_TRAMITE", "DIGITADO_NOMINA", "NOVEDADES"
+                        "ETAPA_CONTRATO", "ID_CAND", "CEDULA", "NOMBRE_CANDIDATO", "CIUDAD", "FECHA_INGRESO",
+                        "EPS", "ARL", "AFP", "CAJA", "ESTADO_TRAMITE", "DIGITADO_NOMINA", "SOPORTES_DRIVE", "NOVEDADES"
                     ]],
                     use_container_width=True,
-                    hide_index=True
+                    hide_index=True,
+                    column_config={
+                        "ETAPA_CONTRATO": st.column_config.TextColumn("Etapa Contrato"),
+                        "SOPORTES_DRIVE": st.column_config.TextColumn("Soportes / ARL")
+                    }
                 )
 
                 st.divider()
@@ -3897,7 +4343,7 @@ def render_tab_afiliaciones():
                 cand_af_sel = st.selectbox(
                     "Seleccione trabajador a gestionar:",
                     options=pendientes_af["ID_CAND"].tolist(),
-                    format_func=lambda x: f"{pendientes_af.loc[pendientes_af['ID_CAND']==x, 'NOMBRE_CANDIDATO'].values[0]} | CC: {pendientes_af.loc[pendientes_af['ID_CAND']==x, 'CEDULA'].values[0]} | {pendientes_af.loc[pendientes_af['ID_CAND']==x, 'CIUDAD'].values[0]}",
+                    format_func=lambda x: f"{pendientes_af.loc[pendientes_af['ID_CAND']==x, 'NOMBRE_CANDIDATO'].values[0]} | CC: {pendientes_af.loc[pendientes_af['ID_CAND']==x, 'CEDULA'].values[0]} | {pendientes_af.loc[pendientes_af['ID_CAND']==x, 'CIUDAD'].values[0]} ({pendientes_af.loc[pendientes_af['ID_CAND']==x, 'ETAPA_CONTRATO'].values[0]})",
                     key="sel_cand_af_full"
                 )
 
@@ -3905,7 +4351,7 @@ def render_tab_afiliaciones():
                 ciudad_trab = str(fila_af.get("CIUDAD", "")).strip()
                 caja_sugerida = sugerir_caja_por_ciudad(ciudad_trab)
 
-                st.info(f"📋 **Datos del ingreso:** `{fila_af['NOMBRE_CANDIDATO']}` · **CC:** `{fila_af['CEDULA'] or 'Sin cédula'}` · **Ciudad:** `{ciudad_trab}` · **Ingreso:** `{fila_af['FECHA_INGRESO']}`")
+                st.info(f"📋 **Datos del ingreso:** `{fila_af['NOMBRE_CANDIDATO']}` · **CC:** `{fila_af['CEDULA'] or 'Sin cédula'}` · **Ciudad:** `{ciudad_trab}` · **Ingreso:** `{fila_af['FECHA_INGRESO']}` · **Estado Contrato:** {fila_af['ETAPA_CONTRATO']}")
 
                 with st.form("form_gestion_afiliacion"):
                     af1, af2, af3, af4 = st.columns(4)
@@ -3963,8 +4409,18 @@ def render_tab_afiliaciones():
                             st.rerun()
                         except Exception as e:
                             st.error(f"Error guardando afiliación: {e}")
+
+                render_panel_soportes_afiliacion(
+                    cid=cand_af_sel,
+                    id_req=fila_af.get("ID_REQ", ""),
+                    nom_cand=fila_af.get("NOMBRE_CANDIDATO", ""),
+                    cedula_cand=fila_af.get("CEDULA", ""),
+                    tel_cand=fila_af.get("TELEFONO", ""),
+                    placa_cand=fila_af.get("PLACA_VEHICULO", ""),
+                    key_prefix="af_pend"
+                )
         else:
-            st.info("Aún no hay trabajadores marcados como Contratado (Ingresó) desde el módulo de Contratación.")
+            st.info("Aún no hay trabajadores enviados a Contratación o marcados como Contratado (Ingresó).")
 
         st.divider()
         with st.expander(f"📚 Base Histórica de Afiliaciones ({len(df_afil)} registros)", expanded=False):
@@ -4051,6 +4507,23 @@ def render_tab_afiliaciones():
                                 st.rerun()
                             except Exception as e:
                                 st.error(f"Error actualizando afiliación: {e}")
+
+                    id_cand_h = str(fila_h.get("ID_CAND", "")).strip() if pd.notna(fila_h.get("ID_CAND")) else ""
+                    tel_h = ""
+                    pla_h = ""
+                    if id_cand_h and not df_cand.empty and id_cand_h in df_cand["ID_CAND"].values:
+                        c_h_row = df_cand[df_cand["ID_CAND"] == id_cand_h].iloc[0]
+                        tel_h = str(c_h_row.get("TELEFONO", "") or "")
+                        pla_h = str(c_h_row.get("PLACA_VEHICULO", "") or "")
+                    render_panel_soportes_afiliacion(
+                        cid=id_cand_h,
+                        id_req=str(fila_h.get("ID_REQ", "")).strip() if pd.notna(fila_h.get("ID_REQ")) else "",
+                        nom_cand=str(fila_h.get("NOMBRE", "")).strip(),
+                        cedula_cand=str(fila_h.get("CC", "")).strip(),
+                        tel_cand=tel_h,
+                        placa_cand=pla_h,
+                        key_prefix="af_hist"
+                    )
 
     with sub_tr:
         st.markdown("#### 🔄 Control de Traslados de EPS / AFP")
