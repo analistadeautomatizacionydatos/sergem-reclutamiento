@@ -603,111 +603,12 @@ def construir_mensaje_whatsapp_jefe(nombre_jefe, ciudad_vacante):
         f"Quedo {cierre_gen} a su respuesta. Muchas gracias."
     )
 
-def construir_cuerpo_correo_afiliacion_html(
-    nom_cand, cedula, fecha_ingreso, ciudad, telefono,
-    direccion_completa, correo_cand, placa,
-    talla_camisa, talla_pantalon, talla_botas, contacto_emergencia
-):
-    nom_e = html.escape(str(nom_cand or "SIN NOMBRE").strip().upper())
-    ced_e = html.escape(str(cedula or "Pendiente").strip())
-    fec_e = html.escape(formatear_fecha_larga_mayus(fecha_ingreso))
-    ciu_e = html.escape(str(ciudad or "Pendiente").strip().upper())
-    cel_e = html.escape(str(telefono or "Pendiente").strip() or "Pendiente")
-    dir_e = html.escape(str(direccion_completa or "Pendiente por registrar").strip())
-    cor_e = html.escape(str(correo_cand or "Pendiente").strip() or "Pendiente")
-    pla_e = html.escape(str(placa or "N/A").strip().upper() or "N/A")
-    cam_e = html.escape(str(talla_camisa or "Pendiente").strip().upper() or "Pendiente")
-    pan_e = html.escape(str(talla_pantalon or "Pendiente").strip() or "Pendiente")
-    bot_e = html.escape(str(talla_botas or "Pendiente").strip() or "Pendiente")
-    eme_e = html.escape(str(contacto_emergencia or "Pendiente por registrar").strip())
-
-    return (
-        '<div style="font-family: Arial, Helvetica, sans-serif; font-size: 13px; color: #1E293B; line-height: 1.45;">'
-        '<div style="border: 1px solid #475569; padding: 14px 16px; max-width: 650px; background: #FFFFFF;">'
-        '<p style="margin: 0 0 4px 0;">Cordial saludo,</p>'
-        '<p style="margin: 0 0 14px 0;">Solicito por favor tu colaboración con la afiliación del siguiente empleado:</p>'
-        '<table style="border-collapse: collapse; width: 100%; font-size: 13px;">'
-        f'<tr><td style="padding: 2px 10px 2px 0; width: 150px;">Nombre:</td><td style="padding: 2px 0; font-weight: bold; color: #0F172A;">{nom_e}</td></tr>'
-        f'<tr><td style="padding: 2px 10px 2px 0;">Identificación:</td><td style="padding: 2px 0; font-weight: bold; color: #0369A1;">{ced_e}</td></tr>'
-        f'<tr><td style="padding: 2px 10px 2px 0;">Fecha de Ingreso:</td><td style="padding: 2px 0; font-weight: bold; color: #0F172A;">{fec_e}</td></tr>'
-        f'<tr><td style="padding: 2px 10px 2px 0;">Ciudad:</td><td style="padding: 2px 0; font-weight: bold; color: #0F172A;">{ciu_e}</td></tr>'
-        f'<tr><td style="padding: 2px 10px 2px 0;">Celular:</td><td style="padding: 2px 0; font-weight: bold; color: #0369A1;">{cel_e}</td></tr>'
-        f'<tr><td style="padding: 2px 10px 2px 0;">Dirección:</td><td style="padding: 2px 0; font-weight: bold; color: #0369A1;">{dir_e}</td></tr>'
-        f'<tr><td style="padding: 2px 10px 2px 0;">Correo:</td><td style="padding: 2px 0; color: #0369A1;">{cor_e}</td></tr>'
-        f'<tr><td style="padding: 2px 10px 2px 0;">Placa:</td><td style="padding: 2px 0; font-weight: bold; color: #0369A1;">{pla_e}</td></tr>'
-        '</table>'
-        '<p style="margin: 14px 0 12px 0;">Alejandro, solicito por favor tu colaboración con la dotación:</p>'
-        f'<p style="margin: 2px 0;">Camisa: <b>{cam_e}</b></p>'
-        f'<p style="margin: 2px 0;">Pantalón: <b>{pan_e}</b></p>'
-        f'<p style="margin: 2px 0;">Botas: <b>{bot_e}</b></p>'
-        '</div>'
-        f'<p style="margin: 16px 0 12px 0;"><b>CONTACTO DE EMERGENCIA:</b> {eme_e}</p>'
-        '<p style="margin: 12px 0 0 0; font-size: 12px; color: #64748B; font-style: italic;">Mensaje enviado automáticamente por parte del área de Gestión Humana.</p>'
-        '</div>'
-    )
-
-
-def _enviar_via_smtp_zimbra(smtp_cfg, asunto, html_body, destinatario, adj_bytes=None, adj_name="cedula.pdf", adj_mime="application/pdf"):
-    import smtplib
-    from email.mime.multipart import MIMEMultipart
-    from email.mime.text import MIMEText
-    from email.mime.base import MIMEBase
-    from email import encoders
-
-    host = str(smtp_cfg.get("SMTP_HOST", "") or "").strip()
-    port = int(smtp_cfg.get("SMTP_PORT", 587) or 587)
-    user_smtp = str(smtp_cfg.get("SMTP_USER", "") or "").strip()
-    pass_smtp = str(smtp_cfg.get("SMTP_PASS", "") or "").strip()
-    from_addr = str(smtp_cfg.get("SMTP_FROM", "") or user_smtp).strip()
-    use_ssl = str(smtp_cfg.get("SMTP_SSL", "false") or "false").strip().lower() in ("true", "1", "si", "yes")
-
-    if not host or not user_smtp or not pass_smtp or not from_addr:
-        raise ValueError("Faltan parámetros SMTP de Zimbra en st.secrets (SMTP_HOST, SMTP_USER, SMTP_PASS).")
-
-    msg = MIMEMultipart("mixed")
-    msg["From"] = f"SERGEM - Gestión Humana <{from_addr}>"
-    msg["To"] = destinatario
-    msg["Subject"] = asunto
-
-    alt_part = MIMEMultipart("alternative")
-    texto_plano = re.sub(r"<[^>]+>", " ", html_body)
-    texto_plano = re.sub(r"\s+", " ", texto_plano).strip()
-    alt_part.attach(MIMEText(texto_plano, "plain", "utf-8"))
-    alt_part.attach(MIMEText(html_body, "html", "utf-8"))
-    msg.attach(alt_part)
-
-    if adj_bytes:
-        main_t, sub_t = ("application", "octet-stream")
-        if adj_mime and "/" in adj_mime:
-            main_t, sub_t = adj_mime.split("/", 1)
-        parte_adj = MIMEBase(main_t, sub_t)
-        parte_adj.set_payload(adj_bytes)
-        encoders.encode_base64(parte_adj)
-        parte_adj.add_header("Content-Disposition", f'attachment; filename="{os.path.basename(adj_name) or "cedula.pdf"}"')
-        msg.attach(parte_adj)
-
-    if use_ssl or port == 465:
-        with smtplib.SMTP_SSL(host, port, timeout=25) as server:
-            server.login(user_smtp, pass_smtp)
-            server.sendmail(from_addr, [destinatario], msg.as_string())
-    else:
-        with smtplib.SMTP(host, port, timeout=25) as server:
-            server.ehlo()
-            try:
-                server.starttls()
-                server.ehlo()
-            except Exception:
-                pass
-            server.login(user_smtp, pass_smtp)
-            server.sendmail(from_addr, [destinatario], msg.as_string())
-
-
 def enviar_correo_afiliacion_zimbra(
     actor_nombre, id_cand, id_req, nom_cand, cedula, telefono,
     placa, ciudad, fecha_ingreso, exp_dict=None, docs_dict=None,
     destinatario=EMAIL_AFILIACIONES_ZIMBRA
 ):
-    """Envía el correo de afiliación y dotación por SMTP de Zimbra (si está configurado en st.secrets) o vía Apps Script."""
+    """Solicita a Apps Script el envío del correo de solicitud de afiliación y dotación a Zimbra."""
     exp_d = exp_dict or {}
     docs_d = docs_dict or {}
     dir_partes = [
@@ -724,55 +625,13 @@ def enviar_correo_afiliacion_zimbra(
     if isinstance(docs_d.get("cedula"), dict):
         ced_file_id = str(docs_d["cedula"].get("file_id", "") or "").strip()
 
-    nom_upper = str(nom_cand or "").strip().upper()
-    asunto = f"SOLICITUD DE AFILIACIÓN - {nom_upper}"
-    html_cuerpo = construir_cuerpo_correo_afiliacion_html(
-        nom_cand=nom_upper,
-        cedula=cedula,
-        fecha_ingreso=fecha_ingreso,
-        ciudad=ciudad,
-        telefono=telefono,
-        direccion_completa=direccion_completa,
-        correo_cand=exp_d.get("CORREO", ""),
-        placa=placa,
-        talla_camisa=exp_d.get("TALLA_CAMISA", ""),
-        talla_pantalon=exp_d.get("TALLA_PANTALON", ""),
-        talla_botas=exp_d.get("TALLA_BOTAS", ""),
-        contacto_emergencia=contacto_emergencia
-    )
-
-    # Opción 1: Envío directo por servidor SMTP de Zimbra (no requiere cuenta de Gmail)
-    smtp_cfg = st.secrets.get("ZIMBRA_SMTP", None)
-    if smtp_cfg:
-        try:
-            adj_b, adj_m, adj_n = None, "application/pdf", f"cedula_{cedula or nom_upper}.pdf"
-            if ced_file_id:
-                try:
-                    adj_b, adj_m, adj_n = descargar_archivo_privado_drive(ced_file_id)
-                except Exception:
-                    adj_b = None
-            with st.spinner(f"📧 Enviando correo desde Zimbra a {destinatario}..."):
-                _enviar_via_smtp_zimbra(smtp_cfg, asunto, html_cuerpo, destinatario, adj_b, adj_n, adj_m)
-                enviar_post_apps_script({
-                    "action": "log_historial",
-                    "actor": actor_nombre,
-                    "modulo": "Expedientes",
-                    "id_registro": str(id_cand or id_req or ""),
-                    "accion": "Correo afiliación Zimbra",
-                    "detalle": f"Enviado vía SMTP a {destinatario} para {nom_upper}"
-                }, mostrar_spinner=False)
-            return True, ""
-        except Exception as e_smtp:
-            return False, f"SMTP Zimbra: {e_smtp}"
-
-    # Opción 2: Envío vía Google Apps Script (requiere buzón Gmail activo en la cuenta de Google)
     payload = {
         "action": "send_email_afiliacion",
         "actor": actor_nombre,
         "to": destinatario,
         "id_cand": str(id_cand or ""),
         "id_req": str(id_req or ""),
-        "nombre": nom_upper,
+        "nombre": str(nom_cand or "").strip().upper(),
         "cedula": str(cedula or "").strip(),
         "fecha_ingreso_larga": formatear_fecha_larga_mayus(fecha_ingreso),
         "ciudad": str(ciudad or "").strip().upper(),
