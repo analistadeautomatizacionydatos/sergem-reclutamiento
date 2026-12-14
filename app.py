@@ -16,7 +16,7 @@ from urllib.parse import quote
 import docx
 
 try:
-    from PIL import Image
+    from PIL import Image, ImageOps
     PIL_OK = True
 except Exception:
     PIL_OK = False
@@ -748,17 +748,58 @@ def comprimir_pdf_bytes(raw_bytes):
         pass
     return raw_bytes
 
+def _es_archivo_pdf(uploaded_file, raw_bytes=None):
+    mime = (getattr(uploaded_file, "type", "") or "").lower()
+    fname = (getattr(uploaded_file, "name", "") or "").lower()
+    if mime == "application/pdf" or fname.endswith(".pdf"):
+        return True
+    if raw_bytes is None:
+        raw_bytes = uploaded_file.getvalue()
+    return raw_bytes[:5] == b"%PDF-"
+
+def _es_archivo_imagen(uploaded_file, raw_bytes=None):
+    mime = (getattr(uploaded_file, "type", "") or "").lower()
+    fname = (getattr(uploaded_file, "name", "") or "").lower()
+    if mime.startswith("image/") or fname.endswith((".jpg", ".jpeg", ".png", ".webp", ".bmp")):
+        return True
+    if raw_bytes is None:
+        raw_bytes = uploaded_file.getvalue()
+    return raw_bytes[:3] == b"\xff\xd8\xff" or raw_bytes[:8] == b"\x89PNG\r\n\x1a\n"
+
+def _abrir_imagen_normalizada(raw_bytes, max_dim=1400):
+    img = Image.open(io.BytesIO(raw_bytes))
+    try:
+        img = ImageOps.exif_transpose(img)
+    except Exception:
+        pass
+    if img.mode in ("RGBA", "LA", "P"):
+        fondo = Image.new("RGB", img.size, (255, 255, 255))
+        if img.mode == "P":
+            img = img.convert("RGBA")
+        fondo.paste(img, mask=img.split()[-1] if img.mode in ("RGBA", "LA") else None)
+        img = fondo
+    elif img.mode != "RGB":
+        img = img.convert("RGB")
+    img.thumbnail((max_dim, max_dim), Image.LANCZOS)
+    return img
+
 def comprimir_archivo_para_drive(uploaded_file):
     raw_bytes = uploaded_file.getvalue()
     mime = uploaded_file.type or "application/octet-stream"
     fname = uploaded_file.name
 
-    if PIL_OK and mime.startswith("image/"):
+    if _es_archivo_pdf(uploaded_file, raw_bytes):
+        mime = "application/pdf"
+        if not fname.lower().endswith(".pdf"):
+            fname = os.path.splitext(fname)[0] + ".pdf"
+        if len(raw_bytes) > 2 * 1024 * 1024:
+            raw_bytes = comprimir_pdf_bytes(raw_bytes)
+        if len(raw_bytes) > 25 * 1024 * 1024:
+            size_mb = len(raw_bytes) / (1024 * 1024)
+            raise ValueError(f"Incluso después de comprimir, el PDF pesa {size_mb:.1f} MB y supera el límite máximo de 25 MB.")
+    elif PIL_OK and _es_archivo_imagen(uploaded_file, raw_bytes):
         try:
-            img = Image.open(io.BytesIO(raw_bytes))
-            if img.mode in ("RGBA", "P"):
-                img = img.convert("RGB")
-            img.thumbnail((1280, 1280))
+            img = _abrir_imagen_normalizada(raw_bytes, max_dim=1280)
             buf = io.BytesIO()
             img.save(buf, format="JPEG", quality=72, optimize=True)
             raw_bytes = buf.getvalue()
@@ -767,36 +808,77 @@ def comprimir_archivo_para_drive(uploaded_file):
                 fname = os.path.splitext(fname)[0] + ".jpg"
         except Exception:
             pass
-    elif mime == "application/pdf" or fname.lower().endswith(".pdf"):
-        if len(raw_bytes) > 2 * 1024 * 1024:
-            raw_bytes = comprimir_pdf_bytes(raw_bytes)
-        if len(raw_bytes) > 25 * 1024 * 1024:
-            size_mb = len(raw_bytes) / (1024 * 1024)
-            raise ValueError(f"Incluso después de comprimir, el PDF pesa {size_mb:.1f} MB y supera el límite máximo de 25 MB.")
     return base64.b64encode(raw_bytes).decode("utf-8"), mime, fname
 
 def preparar_archivos_para_drive(uploaded_files):
-    """Si recibe 1 archivo, lo comprime normal. Si recibe 2+ imágenes, las une verticalmente en un solo JPG."""
+    """
+    Soporta 1 o varios archivos (ej. cara delantera y trasera):
+    - 1 archivo: lo comprime normal (JPG o PDF).
+    - 2+ imágenes: las une verticalmente en un solo JPG comprimido.
+    - 2+ PDFs o mezcla de PDF(s) + imagen(es): los une en orden en un solo PDF multipágina.
+    """
     if not uploaded_files:
         raise ValueError("No se seleccionó ningún archivo.")
     if len(uploaded_files) == 1:
         return comprimir_archivo_para_drive(uploaded_files[0])
 
-    # Múltiples archivos: verificar que todos sean imágenes
+    archivos_info = []
+    hay_pdf = False
     for uf in uploaded_files:
-        if not (uf.type or "").startswith("image/"):
-            raise ValueError("Para subir varios archivos juntos (ej. cara delantera y trasera), todos deben ser imágenes (JPG/PNG). Si es un PDF, súbelo solo.")
+        raw_b = uf.getvalue()
+        es_pdf = _es_archivo_pdf(uf, raw_b)
+        es_img = (not es_pdf) and _es_archivo_imagen(uf, raw_b)
+        if not es_pdf and not es_img:
+            raise ValueError(f"El archivo '{uf.name}' no es una imagen (JPG/PNG) ni un PDF válido.")
+        if es_pdf:
+            hay_pdf = True
+        archivos_info.append((uf, raw_b, es_pdf, es_img))
 
+    base_name = os.path.splitext(uploaded_files[0].name)[0]
+
+    # Caso 1: Hay al menos un PDF (2+ PDFs o mezcla PDF + fotos) -> unir todo en un solo PDF multipágina
+    if hay_pdf:
+        if not PYPDF_OK:
+            raise ValueError("La librería pypdf no está disponible para unir múltiples PDFs. Verifica requirements.txt.")
+        writer = PdfWriter()
+        for uf, raw_b, es_pdf, es_img in archivos_info:
+            if es_pdf:
+                reader = PdfReader(io.BytesIO(raw_b))
+                if reader.is_encrypted:
+                    try:
+                        reader.decrypt("")
+                    except Exception:
+                        raise ValueError(f"El PDF '{uf.name}' está protegido con contraseña y no se pudo unir.")
+                for page in reader.pages:
+                    writer.add_page(page)
+            else:
+                if not PIL_OK:
+                    raise ValueError("La librería Pillow no está disponible para convertir imágenes a PDF.")
+                img = _abrir_imagen_normalizada(raw_b, max_dim=1400)
+                buf_img_pdf = io.BytesIO()
+                img.save(buf_img_pdf, format="PDF", resolution=120.0)
+                reader_img = PdfReader(io.BytesIO(buf_img_pdf.getvalue()))
+                for page in reader_img.pages:
+                    writer.add_page(page)
+
+        buf_out = io.BytesIO()
+        writer.write(buf_out)
+        merged_pdf = buf_out.getvalue()
+        if len(merged_pdf) > 2 * 1024 * 1024:
+            merged_pdf = comprimir_pdf_bytes(merged_pdf)
+        if len(merged_pdf) > 25 * 1024 * 1024:
+            size_mb = len(merged_pdf) / (1024 * 1024)
+            raise ValueError(f"El PDF unido pesa {size_mb:.1f} MB y supera el límite máximo de 25 MB.")
+        return base64.b64encode(merged_pdf).decode("utf-8"), "application/pdf", f"{base_name}_unido.pdf"
+
+    # Caso 2: Todos son imágenes -> unirlas verticalmente en un solo JPG comprimido
     if not PIL_OK:
         raise ValueError("La librería de imágenes (Pillow) no está disponible para unir las fotos.")
 
     imgs = []
     target_w = 1200
-    for uf in uploaded_files:
-        im = Image.open(io.BytesIO(uf.getvalue()))
-        if im.mode in ("RGBA", "P"):
-            im = im.convert("RGB")
-        # Escalar al mismo ancho máximo manteniendo proporción
+    for uf, raw_b, _, _ in archivos_info:
+        im = _abrir_imagen_normalizada(raw_b, max_dim=2400)
         w, h = im.size
         if w > target_w:
             new_h = int(h * (target_w / float(w)))
@@ -817,7 +899,6 @@ def preparar_archivos_para_drive(uploaded_files):
     buf = io.BytesIO()
     canvas.save(buf, format="JPEG", quality=72, optimize=True)
     raw_bytes = buf.getvalue()
-    base_name = os.path.splitext(uploaded_files[0].name)[0]
     return base64.b64encode(raw_bytes).decode("utf-8"), "image/jpeg", f"{base_name}_unido.jpg"
 
 def mostrar_vista_previa_documento(dp):
@@ -2317,8 +2398,8 @@ def render_cargador_documentos_bloque(
     opt_set = set(opcionales_keys or [])
     st.markdown(f"**{titulo_seccion}**")
     st.caption(
-        "Arrastra o selecciona los archivos en las filas que tengas disponibles (las vacías quedan pendientes para después). "
-        "Puedes soltar 2 o más fotos en una misma fila (ej. ambas caras) y el sistema las une automáticamente. Al terminar, haz clic en el botón de guardar al final."
+        "Arrastra o selecciona 1, 2 o más archivos en cualquier fila (fotos por lado y lado, varios PDFs o mezcla de PDF y foto); "
+        "el sistema los une automáticamente en un solo documento. Las filas vacías quedan pendientes para después. Al terminar, haz clic en el botón de guardar al final."
     )
 
     fb_key = f"bulk_fb_{key_prefix}_{cid}"
@@ -2363,23 +2444,22 @@ def render_cargador_documentos_bloque(
                 label_visibility="collapsed"
             )
             if up_files:
-                hay_pdf = any((uf.type == "application/pdf" or uf.name.lower().endswith(".pdf")) for uf in up_files)
-                pdf_gig = next(
-                    (uf for uf in up_files if (uf.type == "application/pdf" or uf.name.lower().endswith(".pdf")) and len(uf.getvalue()) / (1024 * 1024) > 35),
-                    None
-                )
-                if len(up_files) > 1 and hay_pdf:
-                    msg_e = f"{dlabel}: si subes un PDF, súbelo solo (sin mezclar con otros archivos)."
+                hay_pdf = any(_es_archivo_pdf(uf) for uf in up_files)
+                total_mb = sum(len(uf.getvalue()) for uf in up_files) / (1024 * 1024)
+                if len(up_files) > 1 and hay_pdf and not PYPDF_OK:
+                    msg_e = f"{dlabel}: falta la librería pypdf en requirements.txt para unir varios PDFs."
                     st.error(f"❌ {msg_e}")
                     errores_validacion.append(msg_e)
-                elif pdf_gig is not None:
-                    size_mb = len(pdf_gig.getvalue()) / (1024 * 1024)
-                    msg_e = f"{dlabel}: el PDF pesa {size_mb:.1f} MB y supera el límite permitido."
+                elif total_mb > 45:
+                    msg_e = f"{dlabel}: los archivos suman {total_mb:.1f} MB y superan el límite máximo permitido."
                     st.error(f"❌ {msg_e}")
                     errores_validacion.append(msg_e)
                 else:
                     if len(up_files) > 1:
-                        st.caption(f"🧩 Se unirán {len(up_files)} fotos en un solo archivo.")
+                        if hay_pdf:
+                            st.caption(f"🧩 Se unirán automáticamente los {len(up_files)} archivos en un solo PDF.")
+                        else:
+                            st.caption(f"🧩 Se unirán automáticamente las {len(up_files)} fotos en un solo archivo.")
                     pendientes_subir.append((dk, dlabel, up_files, n_key))
 
         with r3:
