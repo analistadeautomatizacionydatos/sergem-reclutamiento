@@ -3484,12 +3484,24 @@ def render_tab_gestion_humana():
                 for _, c_row in cands_req.iterrows():
                     cid = c_row["ID_CAND"]
                     est_actual_c = str(c_row["ESTADO_CANDIDATO"]).strip()
+
+                    # Pre-cargar fecha guardada del candidato o, en su defecto, la del Jefe de Zona
+                    f_ing_cand_dt = pd.to_datetime(c_row.get("FECHA_INGRESO"), errors="coerce")
+                    f_obj_req_dt = pd.to_datetime(datos_actuales.get("FECHA_OBJETIVO"), errors="coerce")
+                    f_ing_default = (
+                        f_ing_cand_dt.date() if not pd.isna(f_ing_cand_dt)
+                        else (f_obj_req_dt.date() if not pd.isna(f_obj_req_dt) else date.today())
+                    )
+                    fecha_cont_str = f_ing_default.strftime("%Y-%m-%d")
+                    f_jefe_txt = str(datos_actuales.get("FECHA_OBJETIVO") or "Sin fecha")
+
                     with st.container(border=True):
                         ca, cb = st.columns([1.6, 1.4])
                         ca.markdown(
                             f"**{c_row['NOMBRE_CANDIDATO']}** (`{cid}`)\n\n"
                             f"CC: {c_row['CEDULA'] or 'N/R'} · Tel: {c_row['TELEFONO'] or 'N/R'} · Placa: {c_row['PLACA_VEHICULO'] or 'N/A'}\n\n"
-                            f"Estado actual: `{est_actual_c}`"
+                            f"Estado actual: `{est_actual_c}`\n\n"
+                            f"📅 Fecha contratación: `{fecha_cont_str}` *(Jefe Zona: {f_jefe_txt})*"
                         )
                         
                         with cb:
@@ -3512,6 +3524,13 @@ def render_tab_gestion_humana():
                                     index=idx_c,
                                     key=f"sel_est_{cid}"
                                 )
+                                fecha_cont_sel = st.date_input(
+                                    "📅 Fecha de contratación / ingreso (para afiliación):",
+                                    value=f_ing_default,
+                                    key=f"fec_cont_{cid}",
+                                    help=f"Fecha puesta por el Jefe de Zona ({datos_actuales['SOLICITANTE']}): {f_jefe_txt}. Corrígela aquí si es necesario antes de guardar."
+                                )
+                                fecha_cont_str = fecha_cont_sel.strftime("%Y-%m-%d")
                                 nota_c_avance = st.text_input(
                                     "Nota de avance (opcional)",
                                     key=f"nota_est_{cid}",
@@ -3519,16 +3538,17 @@ def render_tab_gestion_humana():
                                 )
                                 if st.button("💾 Actualizar Etapa", key=f"btn_est_{cid}", type="primary", use_container_width=True):
                                     pasar_a_cont = (nuevo_est_c == "Aprobado - Pasa a Contratación (Juan Camilo)")
+                                    fecha_prev_cand = str(c_row.get("FECHA_INGRESO") or "").strip()
                                     enviar_post_apps_script({
                                         "action": "update_candidato_estado",
                                         "actor": user["nombre"],
                                         "id_cand": cid,
                                         "id_req": req_sel_id,
                                         "estado_candidato": nuevo_est_c,
-                                        "fecha_ingreso": str(datos_actuales["FECHA_OBJETIVO"]) if pasar_a_cont else "",
+                                        "fecha_ingreso": fecha_cont_str,
                                         "nota_extra": f"[{user['nombre']}] {nota_c_avance.strip()}" if nota_c_avance.strip() else "",
                                         "pasar_req_a_contratacion": pasar_a_cont
-                                    }, f"⏳ Actualizando etapa de {c_row['NOMBRE_CANDIDATO']}...")
+                                    }, f"⏳ Actualizando etapa y fecha de {c_row['NOMBRE_CANDIDATO']}...")
 
                                     contrato_req_gh = str(datos_actuales.get("CONTRATO", "") or "").strip().lower()
                                     es_prest_req_gh = ("prestación" in contrato_req_gh or "prestacion" in contrato_req_gh or "servicios" in contrato_req_gh)
@@ -3549,17 +3569,19 @@ def render_tab_gestion_humana():
                                             telefono=c_row["TELEFONO"],
                                             placa=c_row["PLACA_VEHICULO"],
                                             ciudad=datos_actuales["CIUDAD"],
-                                            fecha_ingreso=str(datos_actuales["FECHA_OBJETIVO"]),
+                                            fecha_ingreso=fecha_cont_str,
                                             exp_dict=exp_mail,
                                             docs_dict=docs_mail
                                         )
                                         if ok_m:
-                                            st.toast(f"📧 Correo de solicitud enviado a {EMAIL_AFILIACIONES_ZIMBRA} (Zimbra).", icon="✉️")
+                                            st.toast(f"📧 Correo de solicitud enviado a {EMAIL_AFILIACIONES_ZIMBRA} con fecha {fecha_cont_str}.", icon="✉️")
                                         else:
                                             st.warning(f"⚠️ Candidato pasó a Contratación y Afiliaciones, pero el correo a Zimbra no pudo enviarse: {err_m}")
+                                    elif pasar_a_cont and est_actual_c == "Aprobado - Pasa a Contratación (Juan Camilo)" and fecha_cont_str != fecha_prev_cand and not es_prest_req_gh:
+                                        st.toast(f"📅 Fecha corregida a {fecha_cont_str}. Usa el botón de reenviar en la ficha si deseas notificar el cambio a Alejandro.", icon="ℹ️")
 
                                     limpiar_cache()
-                                    st.success(f"✅ Etapa de {c_row['NOMBRE_CANDIDATO']} actualizada.")
+                                    st.success(f"✅ Etapa y fecha de contratación ({fecha_cont_str}) actualizadas para {c_row['NOMBRE_CANDIDATO']}.")
                                     time.sleep(0.8)
                                     st.rerun()
 
@@ -3636,6 +3658,14 @@ def render_tab_gestion_humana():
                                     key=f"btn_resend_zimbra_gh_{cid}",
                                     use_container_width=True
                                 ):
+                                    if fecha_cont_str != str(c_row.get("FECHA_INGRESO") or "").strip():
+                                        enviar_post_apps_script({
+                                            "action": "update_candidato_datos",
+                                            "actor": user["nombre"],
+                                            "id_cand": cid,
+                                            "id_req": req_sel_id,
+                                            "fecha_ingreso": fecha_cont_str
+                                        }, "⏳ Actualizando fecha de contratación...")
                                     ok_r, err_r = enviar_correo_afiliacion_zimbra(
                                         actor_nombre=user["nombre"],
                                         id_cand=cid,
@@ -3645,12 +3675,13 @@ def render_tab_gestion_humana():
                                         telefono=c_row["TELEFONO"],
                                         placa=c_row["PLACA_VEHICULO"],
                                         ciudad=datos_actuales["CIUDAD"],
-                                        fecha_ingreso=str(c_row.get("FECHA_INGRESO") or datos_actuales["FECHA_OBJETIVO"]),
+                                        fecha_ingreso=fecha_cont_str,
                                         exp_dict=exp_row,
                                         docs_dict=docs_up
                                     )
                                     if ok_r:
-                                        st.success(f"✅ Correo de afiliación y dotación enviado a {EMAIL_AFILIACIONES_ZIMBRA}.")
+                                        limpiar_cache()
+                                        st.success(f"✅ Correo de afiliación y dotación enviado a {EMAIL_AFILIACIONES_ZIMBRA} con fecha {fecha_cont_str}.")
                                     else:
                                         st.error(f"❌ No se pudo enviar el correo a Zimbra: {err_r}")
 
@@ -3688,7 +3719,9 @@ def render_tab_gestion_humana():
                         "Validando documentos / Vehículo",
                         "Aprobado - Pasa a Contratación (Juan Camilo)"
                     ])
-                    fec_ing = cc6.date_input("Fecha estimada ingreso", value=date.today())
+                    f_obj_new_dt = pd.to_datetime(datos_actuales.get("FECHA_OBJETIVO"), errors="coerce")
+                    f_obj_new_def = f_obj_new_dt.date() if not pd.isna(f_obj_new_dt) else date.today()
+                    fec_ing = cc6.date_input("Fecha de contratación / ingreso", value=f_obj_new_def)
                     notas_c = st.text_input("Notas rápidas (Ej: Enviado a jefe de zona, papeles completos)")
                     
                     if st.form_submit_button("💾 Guardar Candidato", type="primary", use_container_width=True):
