@@ -603,6 +603,27 @@ def construir_mensaje_whatsapp_jefe(nombre_jefe, ciudad_vacante):
         f"Quedo {cierre_gen} a su respuesta. Muchas gracias."
     )
 
+def construir_mensaje_whatsapp_enviado_jz():
+    """Genera el mensaje predeterminado de WhatsApp cuando GH cambia el candidato a 'Enviado a Jefe de Zona'."""
+    return (
+        "¡Buenas noticias! 🎉\n"
+        "Te informamos que continúas en nuestro proceso de selección. El coordinador de zona se estará comunicando contigo en un plazo de 5 días para brindarte más información sobre los siguientes pasos.\n"
+        "Adicionalmente, te recordamos nuestras fechas de pago:\n"
+        "📅 Día 10 de cada mes: se paga el tiempo trabajado del 16 al 31 del mes anterior.\n"
+        "📅 Día 25 de cada mes: se paga el tiempo trabajado del 1 al 15 del mismo mes.\n"
+        "Agradecemos tu interés y disposición para continuar con nuestro proceso. ¡Muchos éxitos!"
+    )
+
+def construir_url_whatsapp_candidato(telefono, mensaje):
+    """Construye enlace directo de WhatsApp (preservando emojis UTF-8) para el número del candidato."""
+    tel_digits = re.sub(r"\D", "", str(telefono or "").strip())
+    msg_enc = quote(mensaje, safe="", encoding="utf-8")
+    if len(tel_digits) == 10:
+        return f"https://api.whatsapp.com/send?phone=57{tel_digits}&text={msg_enc}", True
+    if len(tel_digits) >= 11:
+        return f"https://api.whatsapp.com/send?phone={tel_digits}&text={msg_enc}", True
+    return f"https://api.whatsapp.com/send?text={msg_enc}", False
+
 def enviar_correo_afiliacion_zimbra(
     actor_nombre, id_cand, id_req, nom_cand, cedula, telefono,
     placa, ciudad, fecha_ingreso, exp_dict=None, docs_dict=None,
@@ -1970,6 +1991,8 @@ if "alerta_escritorio_pendiente" not in st.session_state:
     st.session_state.alerta_escritorio_pendiente = None
 if "alerta_nonce" not in st.session_state:
     st.session_state.alerta_nonce = 0
+if "wa_enviado_jz_pendiente" not in st.session_state:
+    st.session_state.wa_enviado_jz_pendiente = None
 
 if st.session_state.usuario_actual is None and "session" in st.query_params:
     usuario_recuperado = validar_token_sesion(st.query_params["session"], usuarios_activos)
@@ -2112,6 +2135,7 @@ with st.sidebar:
         st.session_state.docs_local_cache = {}
         st.session_state.kit_zip_ready = None
         st.session_state.alerta_escritorio_pendiente = None
+        st.session_state.wa_enviado_jz_pendiente = None
         if "session" in st.query_params:
             del st.query_params["session"]
         st.rerun()
@@ -3580,10 +3604,38 @@ def render_tab_gestion_humana():
                                     elif pasar_a_cont and est_actual_c == "Aprobado - Pasa a Contratación (Juan Camilo)" and fecha_cont_str != fecha_prev_cand and not es_prest_req_gh:
                                         st.toast(f"📅 Fecha corregida a {fecha_cont_str}. Usa el botón de reenviar en la ficha si deseas notificar el cambio a Alejandro.", icon="ℹ️")
 
+                                    if nuevo_est_c == "Enviado a Jefe de Zona":
+                                        st.session_state.wa_enviado_jz_pendiente = {
+                                            "id_cand": cid,
+                                            "id_req": req_sel_id,
+                                            "nombre": str(c_row["NOMBRE_CANDIDATO"]),
+                                            "telefono": str(c_row.get("TELEFONO", "") or "").strip()
+                                        }
+                                    elif isinstance(st.session_state.get("wa_enviado_jz_pendiente"), dict) and st.session_state.wa_enviado_jz_pendiente.get("id_cand") == cid:
+                                        st.session_state.wa_enviado_jz_pendiente = None
+
                                     limpiar_cache()
                                     st.success(f"✅ Etapa y fecha de contratación ({fecha_cont_str}) actualizadas para {c_row['NOMBRE_CANDIDATO']}.")
                                     time.sleep(0.8)
                                     st.rerun()
+
+                                if est_actual_c == "Enviado a Jefe de Zona":
+                                    wa_pend_info = st.session_state.get("wa_enviado_jz_pendiente")
+                                    es_recien_enviado_jz = isinstance(wa_pend_info, dict) and wa_pend_info.get("id_cand") == cid
+                                    wa_url_gh, tiene_tel_gh = construir_url_whatsapp_candidato(
+                                        c_row.get("TELEFONO", ""),
+                                        construir_mensaje_whatsapp_enviado_jz()
+                                    )
+                                    if es_recien_enviado_jz:
+                                        st.success("✅ Guardado como **Enviado a Jefe de Zona**. Haz clic para enviarle el mensaje por WhatsApp:")
+                                    st.link_button(
+                                        "💬 Abrir WhatsApp y Enviar Mensaje al Candidato",
+                                        wa_url_gh,
+                                        type="primary" if es_recien_enviado_jz else "secondary",
+                                        use_container_width=True
+                                    )
+                                    if not tiene_tel_gh:
+                                        st.caption("⚠️ El candidato no tiene un celular de 10 dígitos registrado; WhatsApp abrirá para que elijas el contacto.")
 
                         # FICHA DE INGRESO Y DOCUMENTOS (GOOGLE DRIVE)
                         exp_row = df_exp[df_exp["ID_CAND"] == cid].iloc[0].to_dict() if (not df_exp.empty and cid in df_exp["ID_CAND"].values) else {}
@@ -3772,6 +3824,13 @@ def render_tab_gestion_humana():
                                         st.toast(f"📧 Correo de solicitud enviado a {EMAIL_AFILIACIONES_ZIMBRA} (Zimbra).", icon="✉️")
                                     else:
                                         st.warning(f"⚠️ Candidato creado y enviado a Contratación/Afiliaciones, pero el correo a Zimbra no pudo enviarse: {err_mn}")
+                                if est_cand == "Enviado a Jefe de Zona":
+                                    st.session_state.wa_enviado_jz_pendiente = {
+                                        "id_cand": id_c,
+                                        "id_req": req_sel_id,
+                                        "nombre": nom_cand,
+                                        "telefono": tel_cand
+                                    }
                                 limpiar_cache()
                                 st.success(f"✅ Candidato {nom_cand} registrado.")
                                 time.sleep(1)
