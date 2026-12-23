@@ -470,9 +470,9 @@ COLS_TRAS = [
 ]
 
 AUTORIZADORES_URGENCIA = [
-    "Diana Berrío",
-    "José Torres",
-    "Yesenia Beltrán"
+    "Doña Diana",
+    "Don José",
+    "Dra. Yesenia"
 ]
 
 DOCS_REQUISITOS_GH = [
@@ -3136,25 +3136,32 @@ def render_tab_nueva_solicitud():
     if st.session_state.borrador_solicitud is not None:
         b = st.session_state.borrador_solicitud
         st.warning("⚠️ **Verifica que todos los datos sean correctos antes de radicar la solicitud:**")
-        st.markdown(f"""
-        <div style="background:#FFFFFF; border:2px solid #D90429; border-radius:10px; padding:18px; margin-bottom:14px;">
-            <h4 style="margin:0 0 10px 0; color:#D90429;">📋 Resumen de Solicitud a Enviar</h4>
-            <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:10px; font-size:0.9rem;">
-                <div><b>Solicitante:</b> {b['solicitante']}</div>
-                <div><b>Regional:</b> {b['regional']}</div>
-                <div><b>Ciudad:</b> {b['ciudad']}</div>
-                <div><b>Cliente:</b> {b['cliente']}</div>
-                <div><b>Cargo:</b> {b['cargo']}</div>
-                <div><b>Vehículo:</b> {b['vehiculo']}</div>
-                <div><b>Cantidad:</b> {b['cantidad']} persona(s)</div>
-                <div><b>Tipo de Contrato:</b> {b['contrato']}</div>
-                <div><b>Motivo:</b> {b['motivo']}</div>
-                <div style="grid-column: span 3;"><b>📅 Fecha Planeada de Ingreso:</b> <span style="color:#D90429; font-weight:700;">{b['fecha_obj']}</span></div>
-                {('<div style="grid-column: span 3; background:#FEE2E2; color:#B91C1C; padding:8px 10px; border-radius:6px; font-weight:700;">⚡ URGENCIA COMERCIAL (PRIORIDAD MÁXIMA) · Autorizada por: ' + b.get('autoriza_urgencia', '') + '</div>') if b.get('es_urgente') else ''}
-                <div style="grid-column: span 3; background:#F8FAFC; padding:8px; border-radius:6px;"><b>📝 Observaciones:</b> {b['observaciones']}</div>
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
+        urgencia_html = (
+            f'<div style="grid-column: 1 / -1; background:#FEE2E2; color:#B91C1C; padding:8px 10px; border-radius:6px; font-weight:700;">'
+            f'⚡ URGENCIA COMERCIAL (PRIORIDAD MÁXIMA) · Autorizada por: {html.escape(str(b.get("autoriza_urgencia", "")))}</div>'
+            if b.get("es_urgente") else ""
+        )
+        obs_html = html.escape(str(b.get("observaciones", ""))).replace("\r\n", "\n").replace("\n", "<br>")
+        resumen_html = (
+            '<div style="background:#FFFFFF; border:2px solid #D90429; border-radius:10px; padding:18px; margin-bottom:14px;">'
+            '<h4 style="margin:0 0 10px 0; color:#D90429;">📋 Resumen de Solicitud a Enviar</h4>'
+            '<div style="display:grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap:10px; font-size:0.9rem;">'
+            f'<div><b>Solicitante:</b> {html.escape(str(b["solicitante"]))}</div>'
+            f'<div><b>Regional:</b> {html.escape(str(b["regional"]))}</div>'
+            f'<div><b>Ciudad:</b> {html.escape(str(b["ciudad"]))}</div>'
+            f'<div><b>Cliente:</b> {html.escape(str(b["cliente"]))}</div>'
+            f'<div><b>Cargo:</b> {html.escape(str(b["cargo"]))}</div>'
+            f'<div><b>Vehículo:</b> {html.escape(str(b["vehiculo"]))}</div>'
+            f'<div><b>Cantidad:</b> {int(b["cantidad"])} persona(s)</div>'
+            f'<div><b>Tipo de Contrato:</b> {html.escape(str(b["contrato"]))}</div>'
+            f'<div><b>Motivo:</b> {html.escape(str(b["motivo"]))}</div>'
+            f'<div style="grid-column: 1 / -1;"><b>📅 Fecha Planeada de Ingreso:</b> <span style="color:#D90429; font-weight:700;">{html.escape(str(b["fecha_obj"]))}</span></div>'
+            f'{urgencia_html}'
+            f'<div style="grid-column: 1 / -1; background:#F8FAFC; padding:8px 10px; border-radius:6px; overflow-wrap:anywhere;"><b>📝 Observaciones:</b> {obs_html}</div>'
+            '</div>'
+            '</div>'
+        )
+        st.markdown(resumen_html, unsafe_allow_html=True)
 
         c_conf1, c_conf2 = st.columns(2)
         if c_conf1.button("✅ Sí, Todo Está Bien — Radicar Solicitud", type="primary", use_container_width=True, key="btn_conf_rad"):
@@ -3457,8 +3464,8 @@ def render_tab_gestion_humana():
                     <div><span style="color:#64748B;">Ingreso Plan:</span><br><b>{datos_actuales['FECHA_OBJETIVO']}</b></div>
                     <div><span style="color:#64748B;">Cupos:</span><br><b>Pend. GH: {datos_actuales['PENDIENTES_GH']} | Firma: {datos_actuales['EN_FIRMA']} | Contr: {datos_actuales['CONTRATADOS']}</b></div>
                 </div>
-                <div style="margin-top:10px; font-size:0.85rem; color:#1E293B; background:#FFFBEB; padding:8px 12px; border-left:3px solid #F59E0B; border-radius:4px;">
-                    <b>📝 Requisito ({datos_actuales['SOLICITANTE']}):</b> {datos_actuales['OBSERVACIONES']}
+                <div style="margin-top:10px; font-size:0.85rem; color:#1E293B; background:#FFFBEB; padding:8px 12px; border-left:3px solid #F59E0B; border-radius:4px; overflow-wrap:anywhere;">
+                    <b>📝 Requisito ({html.escape(str(datos_actuales['SOLICITANTE']))}):</b> {html.escape(str(datos_actuales['OBSERVACIONES'])).replace(chr(13) + chr(10), chr(10)).replace(chr(10), '<br>')}
                 </div>
             </div>
             """, unsafe_allow_html=True)
