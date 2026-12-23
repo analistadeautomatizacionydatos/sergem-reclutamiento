@@ -470,9 +470,9 @@ COLS_TRAS = [
 ]
 
 AUTORIZADORES_URGENCIA = [
-    "Doña Diana",
-    "Don José",
-    "Dra. Yesenia"
+    "Diana Berrío",
+    "José Torres",
+    "Yesenia Beltrán"
 ]
 
 DOCS_REQUISITOS_GH = [
